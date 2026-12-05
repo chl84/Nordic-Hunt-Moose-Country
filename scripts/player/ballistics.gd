@@ -75,6 +75,11 @@ func fire(origin: Vector3, dir: Vector3, stats: Dictionary, weapon_id: String) -
 		"tracer": tracer, "near": {},
 	})
 
+func clear() -> void:
+	bullets.clear()
+	for t in _tracers:
+		t.visible = false
+
 func _physics_process(dt: float) -> void:
 	if bullets.is_empty():
 		return
@@ -122,7 +127,21 @@ func _step(b: Dictionary, dt: float) -> bool:
 			if t < best_t:
 				best_t = t
 				hit = sh
-	# ground / water
+	# water surface (y = 0 over lake bed)
+	if from.y <= 0.0 or to.y <= 0.0:
+		var tw := -1.0
+		if from.y <= 0.0:
+			if G.terrain.height(from.x, from.z) < 0.0:
+				tw = 0.0
+		elif to.y <= 0.0:
+			tw = from.y / maxf(from.y - to.y, 0.0001)
+		if tw >= 0.0 and tw < best_t:
+			var wp := from.lerp(to, tw)
+			wp.y = 0.0
+			if G.terrain.height(wp.x, wp.z) < 0.0:
+				best_t = tw
+				hit = {"pos": wp, "normal": Vector3.UP, "kind": "water"}
+	# ground
 	var gh = G.terrain.ray(from, to)
 	if gh != null:
 		var gp: Vector3 = gh
@@ -131,15 +150,14 @@ func _step(b: Dictionary, dt: float) -> bool:
 			best_t = t
 			var wet := gp.y < 0.0
 			if wet:
-				# stop at the lake surface instead of the lake bed
-				var k := from.y / maxf(from.y - gp.y, 0.0001)
-				gp = from.lerp(gp, clampf(k, 0.0, 1.0))
 				gp.y = 0.0
 			hit = {"pos": gp, "normal": Vector3.UP if wet else G.terrain.normal(gp.x, gp.z), "kind": "water" if wet else "dirt"}
-	# the dog: never hit, but a shot close past it is a fault (once per bullet)
+	# the dog: never hit, but a shot close past it (forward of the muzzle) is a fault (once per bullet)
 	if G.dog and G.dog.active and not (b["near"] as Dictionary).has("dog"):
 		var end := to if hit.is_empty() else from.lerp(to, clampf(best_t, 0.0, 1.0))
-		if G.dog.near_segment(from, end, 1.0):
+		var dog_c: Vector3 = G.dog.centre()
+		var fwd_d := (dog_c - (b["origin"] as Vector3)).dot(vel.normalized())
+		if fwd_d > 0.5 and G.dog.near_segment(from, end, 1.0):
 			b["near"]["dog"] = true
 			G.dog.shot_close()
 			if G.main and G.main.has_method("dog_endangered"):

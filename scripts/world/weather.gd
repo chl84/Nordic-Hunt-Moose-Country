@@ -28,12 +28,27 @@ var _precip: MeshInstance3D
 var _precip_mat: ShaderMaterial
 var _rain_snd: AudioStreamPlayer
 var _rain_v := 0.0
+var _drift := Vector2.ZERO
+var _fall_t := 0.0
+var _last_weather_setting := -1
 
 func _ready() -> void:
 	G.weather = self
 	_build_precip()
 	_rain_snd = Sfx.loop("rain_loop", "Ambience")
+	_last_weather_setting = int(Settings.get_v("weather"))
+	Settings.changed.connect(_on_settings_changed)
 	set_kind("clear")
+
+func _on_settings_changed() -> void:
+	var w: int = int(Settings.get_v("weather"))
+	if w == _last_weather_setting:
+		return
+	_last_weather_setting = w
+	if G.args.has("weather") or G.main == null or G.main.mode != G.main.Mode.HUNT:
+		return
+	if w > 0:
+		set_kind(KINDS[clampi(w - 1, 0, KINDS.size() - 1)])
 
 ## The weather for a new hunting day: the player's choice in Settings, or the luck of
 ## the day. (--weather=<kind> forces one; test runs stay clear unless told otherwise.)
@@ -64,7 +79,13 @@ func new_day(seed_v := 0) -> void:
 func set_kind(k: String) -> void:
 	kind = k if KINDS.has(k) else "clear"
 	_t = 0.0
+	_drift = Vector2.ZERO
+	_fall_t = 0.0
 	_update(true)
+	if rain <= 0.0:
+		_rain_v = 0.0
+		if _rain_snd:
+			_rain_snd.volume_db = -80.0
 
 func _process(dt: float) -> void:
 	if get_tree().paused:
@@ -74,6 +95,15 @@ func _process(dt: float) -> void:
 	if _push_t <= 0.0:
 		_push_t = 0.25
 		_update(false)
+	if _precip and _precip.visible:
+		var wdir: Vector2 = G.wind.dir if G.wind else Vector2(0.8, 0.6)
+		var wspd: float = G.wind.speed if G.wind else 3.3
+		var mul := 0.75 if snowfall > rain else 0.3
+		_drift.x = fposmod(_drift.x + wdir.x * wspd * mul * dt, 34.0)
+		_drift.y = fposmod(_drift.y + wdir.y * wspd * mul * dt, 34.0)
+		_fall_t += dt
+		_precip_mat.set_shader_parameter("drift_pos", _drift)
+		_precip_mat.set_shader_parameter("fall_t", _fall_t)
 	# the rain on the leaves, louder in the open than under the trees
 	var target := rain * 0.75
 	_rain_v = lerpf(_rain_v, target, 1.0 - exp(-1.5 * dt))

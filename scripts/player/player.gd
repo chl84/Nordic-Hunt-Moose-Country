@@ -70,7 +70,7 @@ func _ready() -> void:
 	weapon.setup(self)
 
 func controls_enabled() -> bool:
-	return active and not get_tree().paused and _climb_t <= 0.0
+	return active and not get_tree().paused and _climb_t <= 0.0 and (G.hud == null or not G.hud.map_open())
 
 func speed_ratio() -> float:
 	return clampf(Vector2(vel.x, vel.z).length() / SPRINT, 0.0, 1.0)
@@ -80,19 +80,42 @@ func spawn_at(pos: Vector3, facing: float) -> void:
 	yaw = facing + PI     # local -Z should look along `facing` (+Z convention of the sites)
 	pitch = 0.0
 	vel = Vector3.ZERO
+	on_ground = true
 	on_tower = -1
 	crouching = false
+	sprinting = false
 	binoc = false
+	binoc_k = 0.0
 	aim_latch = false
 	breath = 1.0
+	holding_breath = false
+	_exhausted = 0.0
 	fatigue = 0.0
+	wading = 0.0
+	eye = EYE_STAND
+	noise = 5.0
+	visibility = 1.0
+	scent = 1.0
 	_recoil = Vector2.ZERO
 	_recoil_v = Vector2.ZERO
+	_sway = Vector2.ZERO
+	_shake = 0.0
+	_fov_punch = 0.0
+	_step = 0.0
+	_bob_t = 0.0
+	_call_cool = 0.0
+	_look_accum = Vector2.ZERO
+	look_delta = Vector2.ZERO
+	_edge_warned = 0.0
+	_climb_t = 0.0
+	_noise_spike = 0.0
+	prompt = ""
+	_target = {}
 	_update_camera(0.0)
 
 func add_recoil(pitch_deg: float, yaw_deg: float) -> void:
 	_recoil_v += Vector2(pitch_deg, yaw_deg) * 19.0
-	pitch += deg_to_rad(pitch_deg * 0.16)
+	pitch = clampf(pitch + deg_to_rad(pitch_deg * 0.16), deg_to_rad(-86.0), deg_to_rad(86.0))
 	_shake = minf(_shake + pitch_deg * 0.2, 1.6)
 	_fov_punch = minf(_fov_punch + pitch_deg * 0.5, 4.0)
 	_noise_spike = 2.0
@@ -102,6 +125,10 @@ func shake(amount: float) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not controls_enabled():
+		return
+	if event is InputEventMouseButton and event.pressed and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and G.test_mode == "":
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		get_viewport().set_input_as_handled()
 		return
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var base_fov: float = Settings.get_v("fov")
@@ -116,12 +143,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed("zoom_in"):
 		if weapon.scoped():
 			weapon.cycle_zoom(1)
-		elif weapon.ads < 0.2:
+		elif weapon.ads < 0.2 and not binoc and binoc_k < 0.1:
 			_cycle_weapon(-1)
 	elif event.is_action_pressed("zoom_out"):
 		if weapon.scoped():
 			weapon.cycle_zoom(-1)
-		elif weapon.ads < 0.2:
+		elif weapon.ads < 0.2 and not binoc and binoc_k < 0.1:
 			_cycle_weapon(1)
 	elif event.is_action_pressed("interact"):
 		_interact()
@@ -157,8 +184,7 @@ func _select_rifle(slot: int) -> void:
 	if slot < owned.size():
 		if owned[slot] == weapon.id:
 			message.emit("%s is already in your hands" % WeaponDB.DATA[owned[slot]]["name"], 2.0)
-		else:
-			weapon.equip(owned[slot])
+		elif weapon.equip(owned[slot]):
 			SaveGame.equip(owned[slot])
 		return
 	var text := "No rifle on %d - you own %d of %d." % [slot + 1, owned.size(), WeaponDB.ORDER.size()]
@@ -178,16 +204,16 @@ func _denied(text: String) -> void:
 
 func _cycle_weapon(step: int) -> void:
 	var owned := _owned()
-	if owned.size() < 2 or weapon.busy():
+	if owned.size() < 2 or weapon.busy() or binoc:
 		return
 	var i := owned.find(weapon.id)
 	var next: String = owned[posmod(i + step, owned.size())]
-	weapon.equip(next)
-	SaveGame.equip(next)
+	if weapon.equip(next):
+		SaveGame.equip(next)
 
 # ----------------------------------------------------------------- update
 func _process(dt: float) -> void:
-	look_delta = _look_accum
+	look_delta = _look_accum * (1.0 / 60.0) / maxf(dt, 0.004) if dt > 0.0 else Vector2.ZERO
 	_look_accum = Vector2.ZERO
 	if G.terrain == null or not G.terrain.ready:
 		return
@@ -228,6 +254,8 @@ func _move(dt: float) -> void:
 		global_position = top + rot * Vector3(_tower_local.x, 0, _tower_local.y)
 		vel = Vector3.ZERO
 		on_ground = true
+		wading = 0.0
+		fatigue = maxf(fatigue - dt / 6.0, 0.0)
 		noise = 4.0
 		visibility = 0.55
 		scent = 0.3             # up in the tower the scent mostly carries over them
@@ -238,7 +266,11 @@ func _move(dt: float) -> void:
 	if wish.length() > 1.0:
 		wish = wish.normalized()
 	wading = clampf(-t.height(pos.x, pos.z), 0.0, 2.0) if pos.y < 0.3 else 0.0
-	sprinting = Input.is_action_pressed("sprint") and inp.y < -0.5 and on_ground and weapon.ads < 0.3 and not binoc and wading < 0.5 and not weapon.busy()
+	if wading > 0.65:
+		crouching = false
+	var want_aim := (aim_latch or Input.is_action_just_pressed("aim")) if Settings.get_v("aim_toggle") else Input.is_action_pressed("aim")
+	var want_binoc := SaveGame.owns_gear("binoculars") and Input.is_action_pressed("binoculars") and weapon.ads < 0.1 and not weapon.busy()
+	sprinting = Input.is_action_pressed("sprint") and inp.y < -0.5 and on_ground and weapon.ads < 0.3 and not want_aim and not binoc and not want_binoc and wading < 0.5 and not weapon.busy()
 	if sprinting:
 		crouching = false
 	var max_speed := SPRINT if sprinting else (CROUCH if crouching else WALK)
@@ -277,14 +309,17 @@ func _move(dt: float) -> void:
 	var st: Structures = G.world.structures if G.world else null
 	if st:
 		next = st.push_out(next, RADIUS)
+	var cur_ground := t.height(pos.x, pos.z)
+	var cur_surface := st.surface_height(pos.x, pos.z, cur_ground, pos.y) if st else cur_ground
+	var on_raised := cur_surface > cur_ground + 0.05
 	var ground := t.height(next.x, next.z)
 	var surface := st.surface_height(next.x, next.z, ground, pos.y) if st else ground
-	# deep water: turn back unless standing on the pier
-	if surface <= ground and ground < -MAX_WADE and ground < t.height(pos.x, pos.z):
+	# deep water: cannot wade deeper past MAX_WADE or step off the pier into deep water
+	if surface <= ground and ground < -MAX_WADE and (on_raised or ground < cur_ground):
 		next.x = pos.x
 		next.z = pos.z
-		ground = t.height(next.x, next.z)
-		surface = ground
+		ground = cur_ground
+		surface = cur_surface
 		vel.x = 0.0
 		vel.z = 0.0
 	# the valley rim
@@ -309,7 +344,10 @@ func _move(dt: float) -> void:
 	else:
 		on_ground = false
 	global_position = next
-	eye = lerpf(eye, EYE_CROUCH if crouching else EYE_STAND, 1.0 - exp(-10.0 * dt))
+	var eye_target := EYE_CROUCH if crouching else EYE_STAND
+	if next.y < 0.0:
+		eye_target = maxf(eye_target, -next.y + 0.35)
+	eye = lerpf(eye, eye_target, 1.0 - exp(-10.0 * dt))
 
 	# footsteps
 	var sp := Vector2(vel.x, vel.z).length()
@@ -361,7 +399,7 @@ func _update_abilities(dt: float) -> void:
 	# binoculars
 	if Input.is_action_just_pressed("binoculars") and not SaveGame.owns_gear("binoculars"):
 		_need_gear("binoculars")
-	var want_binoc := SaveGame.owns_gear("binoculars") and Input.is_action_pressed("binoculars") and weapon.ads < 0.1 and not weapon.busy() and not sprinting
+	var want_binoc := SaveGame.owns_gear("binoculars") and Input.is_action_pressed("binoculars") and weapon.ads < 0.1 and not weapon.busy()
 	if want_binoc != binoc:
 		binoc = want_binoc
 		Sfx.play("rustle_2", -10.0)
@@ -397,7 +435,7 @@ func _update_abilities(dt: float) -> void:
 		elif _exhausted > 0.0:
 			amp *= 2.1
 		if not Settings.get_v("sway"):
-			amp *= 0.3
+			amp = 0.0
 	var st := _sway_t
 	var target := Vector2(sin(st * 0.83) + 0.5 * sin(st * 2.17 + 1.3), sin(st * 1.21 + 2.0) + 0.5 * sin(st * 2.71 + 0.4)) * (amp / 1.5)
 	_sway = _sway.lerp(target, 1.0 - exp(-5.0 * dt))

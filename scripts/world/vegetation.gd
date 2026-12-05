@@ -146,8 +146,10 @@ func _apply_settings() -> void:
 	var view := Settings.view_range()
 	for m in _near:
 		m.visibility_range_end = lod
+		m.visibility_range_end_margin = 6.0
 	for m in _far:
 		m.visibility_range_begin = lod
+		m.visibility_range_begin_margin = 6.0
 		m.visibility_range_end = maxf(view * float(m.get_meta("range", 1.0)), lod + 20.0)
 	for e in _single:
 		e[0].visibility_range_end = maxf(view * e[1], 70.0)
@@ -198,6 +200,7 @@ func _build_chunk(cx: int, cz: int) -> void:
 			var r3 := G.hash2(gx, gz, 5)
 			var kind := ""
 			var scale := 1.0
+			var excluded := data.in_exclusion(x, z)
 			if roll < f * 0.78:
 				var sp := data.species_at(x, z)
 				var p_birch := 0.10 + 0.45 * (1.0 - smoothstep(1.5, 7.0, h)) + 0.30 * (1.0 - smoothstep(0.25, 0.7, f)) + 0.25 * smoothstep(0.55, 0.8, sp)
@@ -222,7 +225,7 @@ func _build_chunk(cx: int, cz: int) -> void:
 				scale = 0.72 + r3 * 0.62
 				if h > 85.0:
 					scale *= lerpf(1.0, 0.5, smoothstep(85.0, 150.0, h))
-			elif roll < f * 0.78 + 0.05 * f + 0.012:
+			elif not excluded and roll < f * 0.78 + 0.05 * f + 0.012:
 				kind = "sapling"
 				scale = 0.7 + r3 * 1.3
 			elif roll < f * 0.83 + 0.012 + 0.03:
@@ -231,26 +234,39 @@ func _build_chunk(cx: int, cz: int) -> void:
 					var juniper := G.hash2(gx, gz, 12) < lerpf(0.2, 0.75, f) - (0.25 if h < 2.5 else 0.0)
 					kind = ("bush" if juniper else "bush_b") if r2 < 0.6 else ("log" if f > 0.3 else ("bush" if juniper else "bush_b"))
 					scale = 0.7 + r3 * 0.8
-			elif roll > 0.985 - 0.02 * smoothstep(0.15, 0.4, data.slope(x, z)):
+			elif not excluded and roll > 0.985 - 0.02 * smoothstep(0.15, 0.4, data.slope(x, z)):
 				kind = "rock"
 				scale = 0.45 + r3 * r3 * 1.9
-			elif roll > 0.972 and h > 1.0 and h < 3.2 and f < 0.2:
+			elif not excluded and roll > 0.972 and h > 1.0 and h < 3.2 and f < 0.2:
 				kind = "pine"          # stunted bog pines
 				scale = 0.3 + r3 * 0.28
-			elif roll > 0.962 and f < 0.25 and h > 2.5 and h < 100.0 and data.slope(x, z) < 0.3:
+			elif not excluded and roll > 0.962 and f < 0.25 and h > 2.5 and h < 100.0 and data.slope(x, z) < 0.3:
 				kind = "birch" if r2 < 0.55 else "pine"   # lone trees in the open
 				scale = 0.75 + r3 * 0.5
 			if kind == "":
 				continue
 			var yaw := G.hash2(gx, gz, 6) * TAU
 			var tilt := Vector3((G.hash2(gx, gz, 7) - 0.5) * 0.09, yaw, (G.hash2(gx, gz, 8) - 0.5) * 0.09)
-			if kind == "rock" or kind == "log":
-				tilt = Vector3((G.hash2(gx, gz, 7) - 0.5) * 0.5, yaw, (G.hash2(gx, gz, 8) - 0.5) * 0.3)
 			var sy := scale * (0.9 + G.hash2(gx, gz, 9) * 0.25)
 			var basis := Basis.from_euler(tilt).scaled(Vector3(scale, sy, scale))
+			var obs_r := scale
+			var obs_sy := sy
+			var sink := 0.05
 			if kind == "rock":
-				basis = Basis.from_euler(tilt).scaled(Vector3(scale, scale * (0.7 + r2 * 0.5), scale * (0.8 + r3 * 0.4)))
-			var sink := 0.25 * scale if kind == "rock" else 0.05
+				tilt = Vector3((G.hash2(gx, gz, 7) - 0.5) * 0.5, yaw, (G.hash2(gx, gz, 8) - 0.5) * 0.3)
+				obs_sy = scale * (0.7 + r2 * 0.5)
+				var sz := scale * (0.8 + r3 * 0.4)
+				basis = Basis.from_euler(tilt).scaled(Vector3(scale, obs_sy, sz))
+				obs_r = (scale + sz) * 0.5
+				sink = (0.28 + data.slope(x, z) * 0.55) * scale
+			elif kind == "log":
+				# lie along the terrain slope instead of sticking into mid-air on hillsides
+				var gn := data.normal(x, z)
+				var lf := Vector3(sin(yaw), 0.0, cos(yaw))
+				lf = (lf - gn * lf.dot(gn)).normalized()
+				var lx := gn.cross(lf).normalized()
+				basis = Basis(lx, gn, lf).scaled(Vector3(scale, sy, scale))
+				sink = 0.12 * scale
 			var t := Transform3D(basis, Vector3(x, h - sink, z) - center)
 			var b := 0.84 + G.hash2(gx, gz, 10) * 0.30
 			var tint := Color(b, b * (0.95 + G.hash2(gx, gz, 11) * 0.1), b * 0.96)
@@ -271,7 +287,7 @@ func _build_chunk(cx: int, cz: int) -> void:
 				birch_crowns[cell] = arr
 			var info: Array = kinds[kind]
 			if info[3] > 0.0:
-				_add_obstacle(x, z, info[3] * scale, h + info[4] * sy, 1.0 if kind == "rock" else 0.0)
+				_add_obstacle(x, z, info[3] * obs_r, h + info[4] * obs_sy - sink, 1.0 if kind == "rock" else 0.0)
 				if kind != "rock":
 					tree_count += 1
 	for kind in lists:
@@ -465,44 +481,119 @@ func avoid_vector(pos: Vector3, reach: float) -> Vector2:
 					out += Vector2(ox, oz) / d * (1.0 - d / rr)
 	return out
 
+## Test one obstacle grid cell against segment [from, from + d], updating state = [best_t, best_dict].
+func _ray_cell(key: Vector2i, from: Vector3, d: Vector3, a: float, state: Array) -> void:
+	if not obstacles.has(key):
+		return
+	var arr: PackedFloat32Array = obstacles[key]
+	var best_t: float = state[0]
+	for i in range(0, arr.size(), 5):
+		var ox := arr[i]
+		var oz := arr[i + 1]
+		var r := arr[i + 2]
+		var top_y := arr[i + 3]
+		var fx := from.x - ox
+		var fz := from.z - oz
+		var t0 := 0.0
+		var t1 := 1.0
+		if a < 1e-9:
+			if fx * fx + fz * fz > r * r:
+				continue
+		else:
+			var b := 2.0 * (fx * d.x + fz * d.z)
+			var c := fx * fx + fz * fz - r * r
+			var disc := b * b - 4.0 * a * c
+			if disc < 0.0:
+				continue
+			var s := sqrt(disc)
+			var t_in := (-b - s) / (2.0 * a)
+			var t_out := (-b + s) / (2.0 * a)
+			if t_out < 0.0 or t_in > 1.0:
+				continue
+			t0 = maxf(t_in, 0.0)
+			t1 = minf(t_out, 1.0)
+		if t0 >= best_t:
+			continue
+		var y0 := from.y + d.y * t0
+		var kind := "rock" if arr[i + 4] > 0.5 else "wood"
+		if y0 <= top_y:
+			best_t = t0
+			var p := from + d * t0
+			var nrm := Vector3(p.x - ox, 0.0, p.z - oz)
+			nrm = nrm.normalized() if nrm.length_squared() > 1e-8 else Vector3.UP
+			state[0] = best_t
+			state[1] = {"pos": p, "normal": nrm, "kind": kind}
+		elif d.y < -1e-6:
+			var t_cap := (top_y - from.y) / d.y
+			if t_cap >= t0 and t_cap <= t1 and t_cap < best_t:
+				best_t = t_cap
+				state[0] = best_t
+				state[1] = {"pos": from + d * t_cap, "normal": Vector3.UP, "kind": kind}
+
 ## Segment vs trunks/boulders. Returns {pos, normal, kind} for the first hit, or {}.
 func ray(from: Vector3, to: Vector3) -> Dictionary:
-	var best_t := 2.0
-	var best := {}
+	const PAD := 3.2   # exceeds maximum boulder radius (~2.5 m)
 	var d := to - from
-	var x_min := floori(minf(from.x, to.x) / OBST_CELL - 0.2)
-	var x_max := floori(maxf(from.x, to.x) / OBST_CELL + 0.2)
-	var z_min := floori(minf(from.z, to.z) / OBST_CELL - 0.2)
-	var z_max := floori(maxf(from.z, to.z) / OBST_CELL + 0.2)
-	if (x_max - x_min + 1) * (z_max - z_min + 1) > 64:
-		return best
 	var a := d.x * d.x + d.z * d.z
+	var state := [2.0, {}]
 	if a < 1e-9:
-		return best
-	for kz in range(z_min, z_max + 1):
-		for kx in range(x_min, x_max + 1):
-			var key := Vector2i(kx, kz)
-			if not obstacles.has(key):
-				continue
-			var arr: PackedFloat32Array = obstacles[key]
-			for i in range(0, arr.size(), 5):
-				var fx := from.x - arr[i]
-				var fz := from.z - arr[i + 1]
-				var r := arr[i + 2]
-				var b := 2.0 * (fx * d.x + fz * d.z)
-				var c := fx * fx + fz * fz - r * r
-				var disc := b * b - 4.0 * a * c
-				if disc < 0.0:
-					continue
-				var t := (-b - sqrt(disc)) / (2.0 * a)
-				if t < 0.0 or t > 1.0 or t >= best_t:
-					continue
-				var p := from + d * t
-				if p.y > arr[i + 3]:
-					continue
-				best_t = t
-				best = {"pos": p, "normal": Vector3(p.x - arr[i], 0.0, p.z - arr[i + 1]).normalized(), "kind": "rock" if arr[i + 4] > 0.5 else "wood"}
-	return best
+		var kx0 := floori((from.x - PAD) / OBST_CELL)
+		var kx1 := floori((from.x + PAD) / OBST_CELL)
+		var kz0 := floori((from.z - PAD) / OBST_CELL)
+		var kz1 := floori((from.z + PAD) / OBST_CELL)
+		for kz in range(kz0, kz1 + 1):
+			for kx in range(kx0, kx1 + 1):
+				_ray_cell(Vector2i(kx, kz), from, d, a, state)
+		return state[1]
+	if absf(d.x) >= absf(d.z):
+		var sx := 1 if d.x >= 0.0 else -1
+		var kx0 := floori((from.x - sx * PAD) / OBST_CELL)
+		var kx1 := floori((to.x + sx * PAD) / OBST_CELL)
+		var kx := kx0
+		while true:
+			var x_lo := kx * OBST_CELL - PAD
+			var x_hi := (kx + 1) * OBST_CELL + PAD
+			var t_lo := ((x_lo if sx > 0 else x_hi) - from.x) / d.x
+			var t_hi := ((x_hi if sx > 0 else x_lo) - from.x) / d.x
+			t_lo = maxf(t_lo, 0.0)
+			t_hi = minf(t_hi, 1.0)
+			if t_lo >= float(state[0]):
+				break
+			if t_lo <= t_hi:
+				var za := from.z + d.z * t_lo
+				var zb := from.z + d.z * t_hi
+				var kz0 := floori((minf(za, zb) - PAD) / OBST_CELL)
+				var kz1 := floori((maxf(za, zb) + PAD) / OBST_CELL)
+				for kz in range(kz0, kz1 + 1):
+					_ray_cell(Vector2i(kx, kz), from, d, a, state)
+			if kx == kx1:
+				break
+			kx += sx
+	else:
+		var sz := 1 if d.z >= 0.0 else -1
+		var kz0 := floori((from.z - sz * PAD) / OBST_CELL)
+		var kz1 := floori((to.z + sz * PAD) / OBST_CELL)
+		var kz := kz0
+		while true:
+			var z_lo := kz * OBST_CELL - PAD
+			var z_hi := (kz + 1) * OBST_CELL + PAD
+			var t_lo := ((z_lo if sz > 0 else z_hi) - from.z) / d.z
+			var t_hi := ((z_hi if sz > 0 else z_lo) - from.z) / d.z
+			t_lo = maxf(t_lo, 0.0)
+			t_hi = minf(t_hi, 1.0)
+			if t_lo >= float(state[0]):
+				break
+			if t_lo <= t_hi:
+				var xa := from.x + d.x * t_lo
+				var xb := from.x + d.x * t_hi
+				var kx0 := floori((minf(xa, xb) - PAD) / OBST_CELL)
+				var kx1 := floori((maxf(xa, xb) + PAD) / OBST_CELL)
+				for kx in range(kx0, kx1 + 1):
+					_ray_cell(Vector2i(kx, kz), from, d, a, state)
+			if kz == kz1:
+				break
+			kz += sz
+	return state[1]
 
 # ----------------------------------------------------------- ground cover
 func _process(dt: float) -> void:

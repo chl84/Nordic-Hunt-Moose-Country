@@ -106,7 +106,7 @@ void fragment() {
 	}
 	vec3 wn = normalize((MODEL_MATRIX * vec4(normalize(n + bend), 0.0)).xyz);
 	vec4 haze = atmo_fogging(wpos, CAMERA_POSITION_WORLD);
-	float against = smoothstep(0.35, 0.85, dot(normalize(wpos - CAMERA_POSITION_WORLD), atmo_sun_dir)) * smoothstep(0.42, 0.25, atmo_sun_dir.y);
+	float against = smoothstep(0.35, 0.85, dot(normalize(wpos - CAMERA_POSITION_WORLD), atmo_sun_dir)) * (1.0 - smoothstep(0.25, 0.42, atmo_sun_dir.y));
 	col *= 1.0 - 0.45 * against;
 	ALBEDO = col * atmo_keep(haze.a);
 	ROUGHNESS = rough;
@@ -115,7 +115,7 @@ void fragment() {
 	vec3 sky_c = mix(atmo_horizon, atmo_top, 0.3);
 	vec3 ground_c = vec3(0.4, 0.39, 0.35);
 	// light bounced up from the ground into the undersides (the sky's own light the engine adds)
-	vec3 fill = ground_c * ground_c * smoothstep(0.1, -0.8, wn.y) * (0.3 + 0.7 * clamp(dot(atmo_sun_col, vec3(0.33)), 0.0, 1.0));
+	vec3 fill = ground_c * ground_c * (1.0 - smoothstep(-0.8, 0.1, wn.y)) * (0.3 + 0.7 * clamp(dot(atmo_sun_col, vec3(0.33)), 0.0, 1.0));
 	// and a little of the open sky into the shaded side, so faces in shadow keep their form
 	fill += sky_c * sky_c * 0.3 * (0.6 + 0.4 * wn.y) * (0.3 + 0.7 * clamp(dot(atmo_sun_col, vec3(0.33)), 0.0, 1.0));
 	EMISSION = atmo_emit(haze, col * fill * 1.0);
@@ -137,8 +137,7 @@ void light() {
 		// the glow would wrap the whole small shape and turn it grey)
 		float rim = pow(1.0 - ndv, 9.0) * smoothstep(0.4, 0.9, dot(LIGHT, -VIEW)) * (1.0 - smoothstep(25.0, 45.0, dist_v)) * body_v;
 		DIFFUSE_LIGHT += rad * wrap * wrap * 0.95 / PI;
-		SPECULAR_LIGHT += LIGHT_COLOR * cl * vec3(1.0, 0.92, 0.8) * rim * 0.45;
-		vec3 h = normalize(LIGHT + VIEW);
+		SPECULAR_LIGHT += rad * vec3(1.0, 0.92, 0.8) * rim * 0.45;
 		// (no sheen: a moose's coarse winter coat is matte)
 	} else {
 		vec3 dl = vec3(0.0);

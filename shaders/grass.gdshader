@@ -45,6 +45,9 @@ void vertex() {
 }
 
 void fragment() {
+	// Keep both sides of double-sided blades lit upward like the ground beneath them
+	// (cull_disabled flips NORMAL on back faces before fragment() runs).
+	NORMAL = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
 	vec4 haze = atmo_fogging(wpos, CAMERA_POSITION_WORLD);
 	ALBEDO = COLOR.rgb * atmo_keep(haze.a);
 	ROUGHNESS = 0.92;

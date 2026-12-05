@@ -34,6 +34,6 @@ void sky() {
 	}
 	col += atmo_sun_col * (smoothstep(0.99935, 0.99975, sd) * 5.0 + pow(sd, 350.0) * 1.2) * (1.0 - 0.95 * veil)
 		+ atmo_sun_col * pow(sd, 12.0) * 0.18 * veil;
-	col = mix(col, ground_color, smoothstep(0.0, -0.1, y));
+	col = mix(col, ground_color, 1.0 - smoothstep(-0.1, 0.0, y));
 	COLOR = col;
 }

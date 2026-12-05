@@ -20,6 +20,11 @@ const NAV_HALF := 450.0
 
 ## Where a dog can run: dry land that is not a cliff, inside the valley. Built once.
 static var _nav: AStarGrid2D
+static var _nav_seed := -1
+
+static func clear_cache() -> void:
+	_nav = null
+	_nav_seed = -1
 const STATUS := ["at heel", "searching", "on a scent", "baying", "following a moose", "coming back", "by the moose"]
 
 var state := S.HEEL
@@ -60,6 +65,7 @@ var _wag_t := 0.0
 var _sniff_t := 0.0
 var _frame := 0
 var _side := 1.0                ## which way it goes round water in its path
+var _brace := 0.0               ## at bay and standing: braced, leaning in, head up
 var _best_d := INF              ## closest it has got to the moose it is after...
 var _best_t := 0.0              ## ...and how long ago
 var _path := PackedVector2Array()   ## route round a lake (world x, z), when the way is not straight
@@ -80,7 +86,8 @@ func _ready() -> void:
 	_mesh.skeleton = _mesh.get_path_to(skel)
 	_mesh.extra_cull_margin = 1.0
 	visible = false
-	if _nav == null and G.terrain:
+	if G.terrain and (_nav == null or _nav_seed != G.terrain.seed_v):
+		_nav_seed = G.terrain.seed_v
 		var t0 := Time.get_ticks_msec()
 		_nav = _build_nav()
 		print("[dog] route grid built in %d ms" % (Time.get_ticks_msec() - t0))
@@ -178,6 +185,10 @@ func _process(dt: float) -> void:
 	_move(dt)
 	_frame += 1
 	var d: float = global_position.distance_to(G.player.global_position)
+	if d >= 36.0 and _mesh.material_override == null:
+		_mesh.material_override = DogModel.material_far()
+	elif d < 34.0 and _mesh.material_override != null:
+		_mesh.material_override = null
 	var skip := 1 if d < 120.0 else (2 if d < 300.0 else 4)
 	if _frame % skip == 0:
 		_animate(dt * skip)
@@ -314,6 +325,9 @@ func _act(dt: float) -> void:
 	var pl: Player = G.player
 	var pp: Vector3 = pl.global_position
 	_turn = 5.0
+	if state in [S.TRAIL, S.BAY, S.FOLLOW] and (target == null or not is_instance_valid(target)):
+		recall("", false)
+		return
 	match state:
 		S.HEEL:
 			var st: Structures = G.world.structures if G.world else null
@@ -387,7 +401,10 @@ func _act(dt: float) -> void:
 			_look_t = 0.0
 		S.GUARD:
 			var c: Vector3 = target.centre() if target and is_instance_valid(target) else global_position
-			_goal = c + (global_position - c).normalized() * 2.6
+			var away := global_position - c
+			away.y = 0.0
+			away = away.normalized() if away.length_squared() > 1e-4 else -forward()
+			_goal = c + away * 2.6
 			var d := _flat_dist(_goal)
 			_want = clampf(d * 1.5, 0.0, LOPE)
 			if d < 0.6:
@@ -480,15 +497,22 @@ func _move(dt: float) -> void:
 		var diff := wrapf(G.player.yaw - heading, -PI, PI)
 		heading += clampf(diff, -1.5 * dt, 1.5 * dt)
 	speed = move_toward(speed, _want, (10.0 if _want > speed else 14.0) * dt)
+	var st_m: Structures = G.world.structures if G.world else null
 	if speed > 0.01:
 		var np := position + forward() * speed * dt
+		if G.flora:
+			np = G.flora.push_out(np, 0.32)
+		if st_m:
+			np = st_m.push_out(np, 0.32)
 		var h: float = G.terrain.height(np.x, np.z)
-		if h < -0.55:
+		var surf: float = st_m.surface_height(np.x, np.z, h, position.y) if st_m else h
+		if surf < -0.55:
 			speed = 0.0
 		else:
-			position = Vector3(np.x, h, np.z)
+			position = Vector3(np.x, surf, np.z)
 	else:
-		position.y = G.terrain.height(position.x, position.z)
+		var h0: float = G.terrain.height(position.x, position.z)
+		position.y = st_m.surface_height(position.x, position.z, h0, position.y) if st_m else h0
 
 # -------------------------------------------------------------------- route
 static func _build_nav() -> AStarGrid2D:
@@ -514,7 +538,9 @@ static func _cell(p: Vector3) -> Vector2i:
 ## Where to head for on the way to `goal`: the goal itself when the straight line is dry
 ## land, else the next corner of a route round the water.
 func _route(goal: Vector3, dt: float) -> Vector3:
-	if _nav == null or state == S.HEEL:
+	if _nav == null:
+		return goal
+	if state == S.HEEL and _flat_dist(goal) < 8.0:
 		return goal
 	_path_t -= dt
 	if _path_t <= 0.0 or goal.distance_to(_path_goal) > 10.0:
@@ -588,12 +614,16 @@ func _animate(dt: float) -> void:
 	var amp := clampf(speed / 0.8, 0.0, 1.0)
 	var stride := lerpf(lerpf(0.62, 1.35, trot), 2.5, run)
 	_phase = fposmod(_phase + speed * dt / stride, 1.0)
-	var a_up := lerpf(lerpf(17.0, 27.0, trot), 44.0, run) * amp
-	var a_knee := lerpf(lerpf(32.0, 52.0, trot), 74.0, run) * amp
+	var a_up := lerpf(lerpf(17.0, 27.0, trot), 54.0, run) * amp
+	var a_knee := lerpf(lerpf(32.0, 52.0, trot), 80.0, run) * amp
+	_brace = move_toward(_brace, 1.0 if (state == S.BAY and speed < 0.6) else 0.0, dt * 3.0)
+	var brace := smoothstep(0.0, 1.0, _brace)
+	# standing, the hind legs keep their angles at stifle and hock
+	var stand := (1.0 - amp) * (1.0 - smoothstep(0.0, 1.0, _sit))
 	# walk: lateral sequence; trot: diagonal pairs; gallop: the hind pair then the fore pair
 	var walk := [0.25, 0.75, 0.0, 0.5]                # FL, FR, HL, HR
 	var trot_o := [0.0, 0.5, 0.5, 0.0]
-	var gallop := [0.58, 0.48, 0.0, 0.1]
+	var gallop := [0.62, 0.42, 0.0, 0.26]
 	var sit := smoothstep(0.0, 1.0, _sit)
 	for leg in 4:
 		var o: float = lerpf(lerpf(walk[leg], trot_o[leg], trot), gallop[leg], run)
@@ -606,16 +636,21 @@ func _animate(dt: float) -> void:
 			var ub := B.FL_U if leg == 0 else B.FR_U
 			var lb := B.FL_L if leg == 0 else B.FR_L
 			# (sitting, the forelegs stay upright under the raised chest)
-			_rx(ub, up_a + fl * 0.2 - SIT_TILT * sit)
-			_rx(lb, -fl)
+			# (braced at bay, the forefeet are planted a little ahead)
+			# (reaching forward in the gallop, the foreleg bends at the elbow and the wrist)
+			var reach := maxf(sw, 0.0) * run
+			_rx(ub, up_a + fl * 0.2 - SIT_TILT * sit + 9.0 * brace)
+			_rx(lb, -fl - 4.0 * brace - 24.0 * reach)
 		else:
 			var tb := B.HL_T if leg == 2 else B.HR_T
 			var sb := B.HL_S if leg == 2 else B.HR_S
 			var cb := B.HL_C if leg == 2 else B.HR_C
 			# sitting: thigh forward, shank down to the ground, the hind foot flat
-			_rx(tb, up_a * 0.85 + fl * 0.35 + 48.0 * sit)
-			_rx(sb, -fl * 0.8 - 44.0 * sit)
-			_rx(cb, fl * 0.9 + 45.0 * sit)
+			# (worked out for a 35 degree sit: the thigh lies forward along the flank, the
+			# shank runs down to the hock on the ground, the hind foot lies flat forward)
+			_rx(tb, up_a * 0.85 + fl * 0.35 + 23.0 * sit + 5.0 * stand - 9.0 * brace)
+			_rx(sb, -fl * 0.8 - 58.5 * sit - 9.0 * stand)
+			_rx(cb, fl * 0.9 + 79.0 * sit + 4.0 * stand + 6.0 * brace)
 	# sitting: the body tips back about the shoulders, the rump down on the ground
 	var pivot := DogModel.rest(B.FL_U) * Vector3(0, 1, 1)
 	var rq := Quaternion(Vector3.RIGHT, deg_to_rad(SIT_TILT * sit))
@@ -624,11 +659,12 @@ func _animate(dt: float) -> void:
 	# the back flexes in the gallop, the body bobs
 	var bob := absf(sin(_phase * TAU * 2.0)) * 0.012 * amp * (1.0 - run) + (sin(_phase * TAU) * 0.5 + 0.5) * 0.03 * run
 	skel.set_bone_pose_position(B.HIPS, DogModel.rest(B.HIPS) + Vector3(0, -bob, 0))
-	_rx(B.HIPS, sin(_phase * TAU + 0.5) * 9.0 * run)
-	_rx(B.CHEST, -sin(_phase * TAU + 0.2) * 7.0 * run)
+	# (the spine bunches and stretches with each stride of the gallop)
+	_rx(B.HIPS, sin(_phase * TAU + 0.5) * 22.0 * run)
+	_rx(B.CHEST, -sin(_phase * TAU + 0.2) * 16.0 * run - 5.0 * brace)
 	# head and neck
 	var k := 1.0 - exp(-5.0 * dt)
-	var nt := _neck_t - 22.0 * sit
+	var nt := _neck_t - 30.0 * sit + 6.0 * brace
 	if run > 0.3 and state != S.TRAIL:
 		nt = minf(nt, -2.0)
 	_neck = lerpf(_neck, nt, k)
@@ -638,7 +674,7 @@ func _animate(dt: float) -> void:
 	var nod := sin(_phase * TAU * 2.0) * 3.0 * amp
 	skel.set_bone_pose_rotation(B.NECK, Quaternion.from_euler(Vector3(deg_to_rad(_neck + nod + jerk), deg_to_rad(_look * 0.5), 0)))
 	skel.set_bone_pose_rotation(B.HEAD, Quaternion.from_euler(Vector3(deg_to_rad(_head - nod * 0.5 + jerk * 0.6), deg_to_rad(_look * 0.5), 0)))
-	_rx(B.JAW, -26.0 * smoothstep(0.0, 0.5, _jaw))
+	_rx(B.JAW, -17.0 * smoothstep(0.0, 0.5, _jaw))
 	# the curled tail wags when the dog is pleased or excited
 	var wag_amp := 0.0
 	match state:
@@ -650,7 +686,8 @@ func _animate(dt: float) -> void:
 			wag_amp = 9.0
 	_wag_t += dt * (9.0 if wag_amp > 10.0 else 5.0)
 	_wag = lerpf(_wag, sin(_wag_t) * wag_amp, 1.0 - exp(-10.0 * dt))
-	skel.set_bone_pose_rotation(B.TAIL, Quaternion(Vector3.UP, deg_to_rad(_wag)) * Quaternion(Vector3.FORWARD, deg_to_rad(_wag * 0.4)))
+	# (sitting, the curl is drawn forward onto the back instead of sticking out behind)
+	skel.set_bone_pose_rotation(B.TAIL, Quaternion(Vector3.UP, deg_to_rad(_wag)) * Quaternion(Vector3.FORWARD, deg_to_rad(_wag * 0.4)) * Quaternion(Vector3.RIGHT, deg_to_rad(-35.0 * sit)))
 
 func _rx(bone: int, degrees: float) -> void:
 	skel.set_bone_pose_rotation(bone, Quaternion(Vector3.RIGHT, deg_to_rad(degrees)))

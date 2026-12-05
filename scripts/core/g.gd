@@ -21,6 +21,10 @@ var test_mode := ""
 var out_dir := ""
 var args := {}
 var no_save := false    ## dev runs never touch the player's settings or save
+var shader_time := 0.0  ## matches Godot's pausable / time_scale-synced shader TIME
+
+func _process(dt: float) -> void:
+	shader_time += dt
 
 func _enter_tree() -> void:
 	for a in OS.get_cmdline_user_args():
@@ -30,6 +34,31 @@ func _enter_tree() -> void:
 	test_mode = args.get("test", "")
 	out_dir = args.get("out", "")
 	no_save = test_mode != "" or args.has("inputlog") or args.has("nosave") or args.has("check")
+
+func _exit_tree() -> void:
+	RenderingServer.global_shader_parameter_set(&"atmo_cloud_tex", null)
+	WorldUtil.clear_cache()
+	FloraTextures.clear_cache()
+	Impostors.clear_cache()
+	WeaponModels.clear_cache()
+	MooseModel.clear_cache()
+	DogModel.clear_cache()
+	UiKit.clear_cache()
+	Dog.clear_cache()
+	main = null
+	terrain = null
+	world = null
+	flora = null
+	sky = null
+	player = null
+	herd = null
+	fx = null
+	hud = null
+	tracks = null
+	ballistics = null
+	wind = null
+	weather = null
+	dog = null
 
 ## Deterministic 2D hash -> [0, 1).
 static func hash2(x: int, y: int, salt: int = 0) -> float:
@@ -50,19 +79,29 @@ static func fmt_time(seconds: float) -> String:
 	var t := int(maxf(seconds, 0.0))
 	return "%d:%02d" % [t / 60, t % 60]
 
-## Critically damped spring step. Returns [value, velocity].
+## Unconditionally stable damped spring step (sub-stepped implicit Euler). Returns [value, velocity].
 static func spring(value: float, vel: float, target: float, freq: float, damp: float, dt: float) -> Array:
+	if dt <= 0.0:
+		return [value, vel]
+	var steps := mini(maxi(1, int(ceil(dt * 60.0))), 4)
+	var h := dt / steps
 	var k := freq * freq
 	var c := 2.0 * damp * freq
-	var acc := (target - value) * k - vel * c
-	vel += acc * dt
-	value += vel * dt
+	var denom := 1.0 + c * h + k * h * h
+	for i in steps:
+		vel = (vel + (target - value) * (k * h)) / denom
+		value += vel * h
 	return [value, vel]
 
 static func spring_v3(value: Vector3, vel: Vector3, target: Vector3, freq: float, damp: float, dt: float) -> Array:
+	if dt <= 0.0:
+		return [value, vel]
+	var steps := mini(maxi(1, int(ceil(dt * 60.0))), 4)
+	var h := dt / steps
 	var k := freq * freq
 	var c := 2.0 * damp * freq
-	var acc := (target - value) * k - vel * c
-	vel += acc * dt
-	value += vel * dt
+	var denom := 1.0 + c * h + k * h * h
+	for i in steps:
+		vel = (vel + (target - value) * (k * h)) / denom
+		value += vel * h
 	return [value, vel]

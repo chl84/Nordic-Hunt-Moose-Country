@@ -36,7 +36,7 @@ void fragment() {
 	// thickest just above the water, thinning upwards; soft ends
 	float v = 1.0 - UV.y;
 	float profile = smoothstep(0.0, 0.14, v) * (1.0 - smoothstep(0.22, 1.0, v));
-	float sides = smoothstep(0.0, 0.28, UV.x) * smoothstep(1.0, 0.72, UV.x);
+	float sides = smoothstep(0.0, 0.28, UV.x) * (1.0 - smoothstep(0.72, 1.0, UV.x));
 	vec3 to_eye = CAMERA_POSITION_WORLD - wpos;
 	float dist = length(to_eye);
 	vec3 vdir = -to_eye / max(dist, 0.001);

@@ -1,6 +1,6 @@
 class_name Menus
 extends Control
-## All menu screens: loading, main, gear, records, settings, pause, summary.
+## All menu screens: loading, main, gear, valley, records, settings, pause, summary.
 
 const TIPS := [
 	"Crouch (Ctrl) to move quietly. A walking hunter is heard from 30 metres, a sprinting one from 60.",
@@ -34,6 +34,9 @@ var _settings_box: VBoxContainer
 var _dim: ColorRect
 var _best_label: Label
 var _tip: Label
+var _valley_label: Label
+var _valley_box: VBoxContainer
+var _valley_edit: LineEdit
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -50,6 +53,7 @@ func _ready() -> void:
 	_build_pause()
 	_build_gear()
 	_build_records()
+	_build_valley()
 	_build_settings()
 	_build_summary()
 	SaveGame.changed.connect(_refresh_wallet)
@@ -62,7 +66,7 @@ func show_screen(screen: String) -> void:
 	_screen = screen
 	for key in _screens:
 		(_screens[key] as Control).visible = key == screen
-	_dim.visible = screen in ["pause", "gear", "records", "settings", "summary"]
+	_dim.visible = screen in ["pause", "gear", "records", "settings", "summary", "valley"]
 	mouse_filter = Control.MOUSE_FILTER_IGNORE if screen == "" else Control.MOUSE_FILTER_STOP
 	match screen:
 		"pause":
@@ -71,6 +75,8 @@ func show_screen(screen: String) -> void:
 			_refresh_gear()
 		"records":
 			_refresh_records()
+		"valley":
+			_refresh_valley()
 		"settings":
 			_refresh_settings()
 		"main":
@@ -171,12 +177,15 @@ func _build_main() -> void:
 	root.add_child(v)
 	v.add_child(UiKit.shadowed(UiKit.label("NORDIC HUNT", 76, UiKit.TEXT, true), 0.5))
 	v.add_child(UiKit.shadowed(UiKit.label("M O O S E   C O U N T R Y", 25, UiKit.ACCENT, true), 0.5))
-	v.add_child(UiKit.spacer(54))
+	_valley_label = UiKit.shadowed(UiKit.label("", 18, UiKit.DIM))
+	v.add_child(_valley_label)
+	v.add_child(UiKit.spacer(36))
 	var start := UiKit.button("Start the hunt", func(): main.start_hunt(), 32)
 	start.add_theme_font_override("font", UiKit.bold())
 	v.add_child(start)
 	v.add_child(UiKit.spacer(6))
 	v.add_child(UiKit.button("Gear", func(): show_screen("gear"), 26))
+	v.add_child(UiKit.button("Valley", func(): show_screen("valley"), 26))
 	v.add_child(UiKit.button("Records", func(): show_screen("records"), 26))
 	v.add_child(UiKit.button("Settings", func():
 		_settings_back = "main"
@@ -205,6 +214,9 @@ func _build_main() -> void:
 func _refresh_wallet() -> void:
 	for l in _wallet_labels:
 		(l as Label).text = "%s kr" % G.fmt_int(SaveGame.wallet)
+	if _valley_label:
+		var seed := _current_valley()
+		_valley_label.text = "" if seed == TerrainData.HOME else "Hunting in %s   ·   valley no. %d" % [TerrainData.valley_name(seed), seed]
 	if _best_label:
 		var best := SaveGame.best_score()
 		_best_label.text = "Best hunt  %s" % G.fmt_int(best) if best > 0 else "No hunts logged yet - the season is open"
@@ -404,10 +416,77 @@ func _buy_row(row: HBoxContainer, cost: int, buy: Callable) -> void:
 	if not can:
 		row.add_child(UiKit.label("%s kr short" % G.fmt_int(cost - SaveGame.wallet), 17, UiKit.BAD))
 
+# ----------------------------------------------------------------- valley
+func _build_valley() -> void:
+	var v := _centered("valley", Vector2(780, 540))
+	v.add_child(_title("Valley", "Every valley is a land of its own - hills, lakes, forest and moose - grown from its number."))
+	_valley_box = UiKit.vbox(8)
+	_valley_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	v.add_child(_valley_box)
+	v.add_child(UiKit.button("Back", func(): show_screen("main")))
+
+func _current_valley() -> int:
+	if main and main.world and main.world.data:
+		return main.world.data.seed_v
+	return SaveGame.valley
+
+func _refresh_valley() -> void:
+	for c in _valley_box.get_children():
+		c.queue_free()
+	var b := _valley_box
+	var cur := _current_valley()
+	b.add_child(UiKit.label("NOW HUNTING", 15, UiKit.FAINT, true))
+	b.add_child(UiKit.label(TerrainData.valley_name(cur), 32, UiKit.TEXT, true))
+	b.add_child(UiKit.label("Valley no. %d" % cur, 16, UiKit.DIM))
+	b.add_child(UiKit.spacer(10))
+	var row := UiKit.hbox(14)
+	row.add_child(UiKit.cta("Find a new valley", func():
+		var seed := cur
+		while seed == cur or seed == TerrainData.HOME:
+			seed = randi_range(1, 999999)
+		_go_valley(seed)))
+	if cur != TerrainData.HOME:
+		row.add_child(UiKit.button("Back to Moose Country", func(): _go_valley(TerrainData.HOME), 20))
+	b.add_child(row)
+	b.add_child(UiKit.spacer(10))
+	b.add_child(UiKit.label("A VALLEY BY ITS NUMBER  -  share one with a friend", 15, UiKit.FAINT, true))
+	var row2 := UiKit.hbox(10)
+	_valley_edit = LineEdit.new()
+	_valley_edit.placeholder_text = "valley number"
+	_valley_edit.custom_minimum_size = Vector2(240, 44)
+	_valley_edit.max_length = 8
+	_valley_edit.add_theme_font_size_override("font_size", 20)
+	_valley_edit.text_submitted.connect(func(_t): _go_typed())
+	row2.add_child(_valley_edit)
+	row2.add_child(UiKit.button("Go", func(): _go_typed(), 20))
+	b.add_child(row2)
+	var others: Array = SaveGame.visited.filter(func(s): return int(s) != cur)
+	if not others.is_empty():
+		b.add_child(UiKit.spacer(10))
+		b.add_child(UiKit.label("HUNTED LATELY", 15, UiKit.FAINT, true))
+		for s in others.slice(0, 5):
+			var seed: int = s
+			b.add_child(UiKit.button("%s   ·   no. %d" % [TerrainData.valley_name(seed), seed], func(): _go_valley(seed), 20))
+
+func _go_typed() -> void:
+	var t := _valley_edit.text.strip_edges()
+	if not t.is_valid_int() or int(t) <= 0:
+		Sfx.ui("ui_error")
+		_valley_edit.text = ""
+		_valley_edit.placeholder_text = "a whole number, please"
+		return
+	_go_valley(int(t))
+
+func _go_valley(seed: int) -> void:
+	Sfx.ui("ui_click")
+	show_screen("loading")
+	set_progress(0.0, "Travelling to %s" % TerrainData.valley_name(seed))
+	main.travel(seed)
+
 # ---------------------------------------------------------------- records
 func _build_records() -> void:
 	var v := _centered("records", Vector2(860, 700))
-	v.add_child(_title("Records", "Your ten best hunts in Moose Country"))
+	v.add_child(_title("Records", "Your ten best hunts"))
 	_records_box = UiKit.vbox(4)
 	_records_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	v.add_child(_records_box)
@@ -419,12 +498,13 @@ func _refresh_records() -> void:
 	if SaveGame.highscores.is_empty():
 		_records_box.add_child(UiKit.spacer(30))
 		_records_box.add_child(UiKit.label("Nothing here yet. Bring home a moose.", 20, UiKit.DIM))
-	var cols := [60, 170, 130, 190, 150]
-	_records_box.add_child(_record_row(["#", "SCORE", "MOOSE", "LONGEST SHOT", "DATE"], cols, UiKit.FAINT, 14, true))
+	var cols := [50, 130, 90, 150, 190, 150]
+	_records_box.add_child(_record_row(["#", "SCORE", "MOOSE", "LONGEST SHOT", "VALLEY", "DATE"], cols, UiKit.FAINT, 14, true))
 	var i := 1
 	for e in SaveGame.highscores:
 		var col := UiKit.ACCENT if i == 1 else UiKit.TEXT
-		_records_box.add_child(_record_row([str(i), G.fmt_int(int(e["score"])), str(int(e["moose"])), "%d m" % int(e["longest"]), str(e["date"])], cols, col, 20, i == 1))
+		var vn: String = str(e.get("valley", "")) if str(e.get("valley", "")) != "" else "Moose Country"
+		_records_box.add_child(_record_row([str(i), G.fmt_int(int(e["score"])), str(int(e["moose"])), "%d m" % int(e["longest"]), vn, str(e["date"])], cols, col, 20, i == 1))
 		i += 1
 	_records_box.add_child(UiKit.expander())
 	_records_box.add_child(UiKit.rule())
@@ -555,11 +635,22 @@ func _slider(box: VBoxContainer, text: String, key: String, lo: float, hi: float
 	var val := UiKit.label(fmt.call(s.value), 18, UiKit.DIM)
 	val.custom_minimum_size = Vector2(70, 0)
 	val.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	s.value_changed.connect(func(x):
-		val.text = fmt.call(x)
+	var state := [false]   # dragging
+	var commit := func(x: float):
 		if custom:
 			Settings.data["preset"] = 4
-		Settings.set_v(key, x))
+		Settings.set_v(key, x)
+	s.drag_started.connect(func(): state[0] = true)
+	s.value_changed.connect(func(x):
+		val.text = fmt.call(x)
+		if key.begins_with("vol_"):
+			Settings.preview_audio(key, x)
+		if not state[0]:
+			commit.call(x))
+	s.drag_ended.connect(func(changed_v):
+		state[0] = false
+		if changed_v:
+			commit.call(s.value))
 	h.add_child(s)
 	h.add_child(val)
 
@@ -601,7 +692,7 @@ func show_summary(hunt: Dictionary, rank: int, early: bool) -> void:
 	var v := _summary_box
 	var kills: Array = hunt.get("kills", [])
 	var head := "The day is done" if not early else "Hunt called off"
-	v.add_child(_title(head, "The sun sets over Moose Country" if not early else "You head back to the cabin"))
+	v.add_child(_title(head, ("The sun sets over %s" % main.valley_name()) if not early else "You head back to the cabin"))
 	var top := UiKit.hbox(40)
 	var sc := UiKit.vbox(0)
 	sc.add_child(UiKit.label("SCORE", 15, UiKit.DIM, true))

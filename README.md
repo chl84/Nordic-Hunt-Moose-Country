@@ -34,6 +34,10 @@ buy rifles and equipment in **Gear**.
   the map shows the cone your scent drifts in. Up in a hunting tower your scent
   mostly carries over the animals. Grass, trees, leaves, breath and clouds all go
   with the same wind.
+- **Valleys**: Moose Country is where every hunter starts, but under **Valley** in
+  the main menu you can travel to a new one - other hills, lakes, forest, a cabin on
+  another shore - each grown from a number. Share the number and a friend hunts the
+  same valley; the last few you hunted are listed there to go back to.
 - **Weather**: every day brings its own - clear, overcast, rain, fog or the first
   snow (or always the same one, chosen under Settings). Rain hides your footsteps
   but washes out scent and blood trails, and sends the moose into the trees. Fog
@@ -101,7 +105,9 @@ Medium ~85 fps, High ~60 fps, Ultra ~45 fps.
 
 Everything is generated - there are no imported models, textures or samples.
 
-- `scripts/world/` - height field, terrain chunks with two detail levels, lakes,
+- `scripts/world/` - height field (`terrain_data.gd`: every valley grows from a seed;
+  Moose Country, 1905, keeps its hand-placed lakes, others get lakes laid in the lowest
+  hollows and a Norwegian place name), terrain chunks with two detail levels, lakes,
   sky and day cycle, trees as MultiMeshes with near/far models, streamed ground
   cover, the cabin and its yard (turf roof, porch, woodshed, outhouse), pier and
   hunting towers, hoof prints and blood.
@@ -109,7 +115,9 @@ Everything is generated - there are no imported models, textures or samples.
   hearing and smell) and behaviour, hit zones, and a Verlet ragdoll that drives the
   skeleton.
 - `scripts/dog/` - the elkhound: `dog_model.gd` builds it like the moose (a lofted
-  skin on a 17-bone skeleton, drawn with the moose's coat shader), `dog.gd` runs it -
+  skin on a 17-bone skeleton), drawn by `dog.gdshader` with ten fur shells over it
+  (`dog_shell.gdshader`, both from `dog_coat.gdshaderinc`: single hairs combed back,
+  black-tipped guard hairs, long in the ruff and on the tail); `dog.gd` runs it -
   heel, search into the wind, trail, bay, follow, guard, come back - with walk, trot
   and gallop gaits, a sit, a barking jaw and a wagging tail. Round lakes it finds its
   way on an A* grid (`AStarGrid2D`, 5 m cells) built once at load.
@@ -177,13 +185,14 @@ Arguments after `--` are read by the game:
 ./play.sh -- --test=dogshow --allgear --out=/tmp/x  # the elkhound posed: standing, sitting, barking, trotting, galloping
 ./play.sh -- --test=dog --allgear --wind=250,4 --out=/tmp/x  # let the dog loose: find, bay, the kill, whistle in, a shot past it
 ./play.sh -- --test=scent --wind=250,4 --out=/tmp/x  # a moose smells a hidden hunter upwind, not downwind or across
-./play.sh -- --test=weather --out=/tmp/x  # the same views in clear, overcast, rain, fog and snow (--kinds=, --views=valley,cabin,forest,meadow,shore,fp,trail)
+./play.sh -- --test=valley --seed=4242 --out=/tmp/x  # is the valley from that seed playable? map, cabin, first view, from above
+./play.sh -- --test=weather --out=/tmp/x  # the same views in clear, overcast, rain, fog and snow (--kinds=, --views=valley,cabin,forest,meadow,shore,fp,trail; --wtime=<0..1> sets the hour, --fpspin turns fp all the way round)
 ./play.sh -- --check                   # compile every script and shader, then quit
 ./play.sh -- --inputlog                # print every key press and what the game did with it (never saves)
 ```
 
 Tests: `world`, `gfx`, `trees`, `far`, `cabin`, `cabinwalk`, `menu`, `weapon`, `gear`, `moose`, `play`, `perf`,
-`dog`, `dogshow`, `scent`, `weather`. Useful extras: `--allgear`, `--rich`, `--seed=N`, `--minutes=N`, `--time=0..1`, `--nocache`,
+`dog`, `dogshow`, `scent`, `weather`, `valley`. Useful extras: `--allgear`, `--rich`, `--seed=N`, `--minutes=N`, `--time=0..1`, `--nocache`,
 `--wind=<from bearing>,<m/s>` (a fixed wind; test runs otherwise keep the old steady breeze), `--windseed=N`,
 `--weather=clear|overcast|rain|fog|snow` (test runs are otherwise clear; with `--test=price`, part `precip` prices the rain or snow).
 

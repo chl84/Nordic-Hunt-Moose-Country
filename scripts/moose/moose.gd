@@ -121,8 +121,9 @@ func _process(dt: float) -> void:
 		return
 	if dead:
 		if ragdoll and not ragdoll.asleep:
-			ragdoll.step(minf(dt, 0.033))
+			ragdoll.step(minf(dt, 0.05))
 			ragdoll.apply()
+			_mesh.extra_cull_margin = maxf(3.0, ragdoll.centre().distance_to(global_position) / maxf(size, 0.5) + 3.5)
 		return
 	state_t += dt
 	_dog_cool = maxf(_dog_cool - dt, 0.0)
@@ -211,6 +212,8 @@ func _sense(dt: float) -> void:
 	var facing := forward().dot(to_p / maxf(d, 0.01))
 	var fov_ok := facing > (0.1 if (state == State.GRAZE and _peek <= 0.0) else -0.5)
 	var seen: bool = d < see_range and fov_ok and G.terrain.line_clear(head_pos(), pl.cam.global_position)
+	if seen and G.world and G.world.structures:
+		seen = G.world.structures.ray(head_pos(), pl.cam.global_position).is_empty()
 	var gain := 0.0
 	if heard or seen:
 		var closeness := 1.0 - d / maxf(maxf(see_range, pl.noise * alert_mul), 1.0)
@@ -434,11 +437,20 @@ func _behave(dt: float) -> void:
 	if speed > 0.01:
 		var f := forward()
 		var np := position + f * speed * dt
+		if G.flora:
+			np = G.flora.push_out(np, 0.7)
+		if G.world and G.world.structures:
+			np = G.world.structures.push_out(np, 0.7)
 		var h: float = G.terrain.height(np.x, np.z)
 		if h < -1.0 and h < G.terrain.height(position.x, position.z):
 			speed *= 0.5
 			_target = position - f * 60.0     # deep water ahead: turn round
 			_stuck += dt
+			if _stuck > 1.5:
+				_stuck = 0.0
+				_side = -_side
+				heading = wrapf(heading + PI * 0.75 * _side, -PI, PI)
+				_pick_target(true)
 		else:
 			position = Vector3(np.x, h, np.z)
 			_stuck = maxf(_stuck - dt, 0.0)
@@ -578,11 +590,13 @@ func _rx(bone: int, degrees: float) -> void:
 # ------------------------------------------------------------------- hits
 ## Segment vs this animal. Returns {t, zone, pos} or {}.
 func ray_test(from: Vector3, to: Vector3) -> Dictionary:
+	var seg := to - from
+	var seg_len := seg.length()
+	if seg_len < 0.0001:
+		return {}
 	var xf := skel.global_transform
 	var best_t := 2.0
 	var zone := ""
-	var seg := to - from
-	var seg_len := seg.length()
 	for s in MooseModel.SHAPES:
 		var t := _capsule_t(xf, s, from, to, seg_len)
 		if t >= 0.0 and t < best_t:
@@ -591,16 +605,19 @@ func ray_test(from: Vector3, to: Vector3) -> Dictionary:
 	if zone == "":
 		return {}
 	# which organ, if any, lies on the bullet's path through the body?
+	# Extend 1.4 m past outer entry so organs aren't missed across a physics step boundary.
+	var entry := from + seg * best_t
+	var organ_to := entry + (seg / seg_len) * 1.4
+	var organ_len := best_t * seg_len + 1.4
 	var rank := 0
 	for o in MooseModel.ORGANS:
 		var r: int = MooseModel.ORGAN_RANK[o[0]]
 		if r <= rank:
 			continue
-		var t := _capsule_t(xf, o, from, to, seg_len)
-		if t >= 0.0 and t < best_t + 1.4 / maxf(seg_len, 0.01):
+		if _capsule_t(xf, o, from, organ_to, organ_len) >= 0.0:
 			rank = r
 			zone = o[0]
-	return {"t": best_t, "zone": zone, "pos": from + seg * best_t, "moose": self}
+	return {"t": best_t, "zone": zone, "pos": entry, "moose": self}
 
 func _capsule_t(xf: Transform3D, s: Array, from: Vector3, to: Vector3, seg_len: float) -> float:
 	var bone: int = s[1]
@@ -656,6 +673,21 @@ func take_hit(zone: String, pos: Vector3, dir: Vector3, damage: float, dist: flo
 	hits += 1
 	winded = false
 	var undisturbed := state in [State.GRAZE, State.WANDER, State.LURED] and awareness < 0.5
+	if _dying_in >= 0.0:
+		# Already mortally wounded in a death run: keep the fatal vital shot record unless
+		# this follow-up hit is an even higher-value zone, and drop the animal immediately.
+		var prev_zone: String = last_hit.get("zone", "")
+		var z_rank := {"brain": 6, "spine": 5, "heart": 4, "lungs": 3, "neck": 2}
+		if int(z_rank.get(zone, 0)) > int(z_rank.get(prev_zone, 0)):
+			last_hit = {
+				"zone": zone, "text": text, "dist": dist, "weapon": weapon, "moving": speed > 3.0,
+				"undisturbed": undisturbed, "hits": hits,
+			}
+		else:
+			last_hit["hits"] = hits
+		_dying_in = -1.0
+		_die(dir * clampf(damage * 0.035, 1.5, 6.0), pos, "")
+		return
 	last_hit = {
 		"zone": zone, "text": text, "dist": dist, "weapon": weapon, "moving": speed > 3.0,
 		"undisturbed": undisturbed, "hits": hits,

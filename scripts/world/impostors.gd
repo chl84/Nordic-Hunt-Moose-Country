@@ -9,6 +9,11 @@ const TILE_H := 1024
 const BANDS := 8      ## the card is cut to the tree's outline in this many steps
 const LEVELS := 12    ## mip levels of the atlas that get their own alpha cut-off
 
+static var _cache := {}
+
+static func clear_cache() -> void:
+	_cache.clear()
+
 const SOLID_CODE := """shader_type spatial;
 render_mode unshaded, cull_back;
 varying float shade;
@@ -43,6 +48,9 @@ void fragment() {
 ## Returns {} if the pictures could not be taken, otherwise
 ## { "texture": ImageTexture, "tile_w": float, "kinds": { kind: { "tile_u", "y0", "height", "outline", "cuts" } } }.
 static func bake(host: Node, kinds: Array, meshes: Dictionary, card_tex: Texture2D) -> Dictionary:
+	var cache_key := "%s|%s" % [",".join(PackedStringArray(kinds)), "plain" if G.args.has("plainnear") else "card"]
+	if not G.args.has("dumpimpostors") and _cache.has(cache_key):
+		return _cache[cache_key]
 	var slots := kinds.size() * 2
 	var vp := SubViewport.new()
 	vp.size = Vector2i(TILE_W * slots, TILE_H)
@@ -118,6 +126,7 @@ static func bake(host: Node, kinds: Array, meshes: Dictionary, card_tex: Texture
 	for i in kinds.size():
 		out["kinds"][kinds[i]]["cuts"] = _level_cuts(img, slots, i)
 	out["texture"] = ImageTexture.create_from_image(img)
+	_cache[cache_key] = out
 	return out
 
 ## The alpha cut-off for each mip level of a kind's pictures that keeps as much
@@ -131,6 +140,10 @@ static func _level_cuts(img: Image, slots: int, kind_index: int) -> PackedFloat3
 	for level in LEVELS:
 		var w := maxi(img.get_width() >> level, 1)
 		var h := maxi(img.get_height() >> level, 1)
+		if w < slots:
+			# Past this mip level, multiple tree species merge into single texels.
+			cuts.append(cuts[-1] if not cuts.is_empty() else 0.5)
+			continue
 		var slot_w := maxi(w / slots, 1)
 		var x0 := kind_index * 2 * slot_w
 		var x1 := mini(x0 + slot_w * 2, w)

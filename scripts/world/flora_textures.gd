@@ -16,7 +16,7 @@ extends RefCounted
 const TILE := 512
 const COLS := 4
 const ROWS := 2
-const VERSION := 9
+const VERSION := 10
 const CUT := 0.5               ## the cards' alpha cut-off (foliage_card.gdshader)
 const SPRUCE := 0              ## a spruce bough seen from above, the trunk end at the bottom
 const PINE := 1
@@ -27,8 +27,11 @@ const SPRUCE_HANG := 5         ## spruce twigs hanging from a branch along the t
 const TILES := 6
 
 static var _atlas: ImageTexture
-static var _img: Image          ## the atlas with its mipmaps, kept for measuring the tiles' shapes
 static var _shapes := {}
+
+static func clear_cache() -> void:
+	_atlas = null
+	_shapes.clear()
 
 ## UV rectangle of a tile in the atlas.
 static func tile_rect(tile: int) -> Rect2:
@@ -65,7 +68,8 @@ static func atlas() -> ImageTexture:
 				var p := "user://flora_cards_v%d.%s" % [old, ext]
 				if FileAccess.file_exists(p):
 					DirAccess.remove_absolute(ProjectSettings.globalize_path(p))
-	_img = img
+	for tile in TILES:
+		_measure_solid_rows(img, tile)
 	_atlas = ImageTexture.create_from_image(img)
 	return _atlas
 
@@ -74,16 +78,15 @@ static func atlas() -> ImageTexture:
 ## does not shade (and throw away) the empty corners. The shapes are measured
 ## on the atlas's quarter-size copy, where a painted pixel anywhere in a 4 x 4
 ## block still shows: the cut can never clip a needle.
-static func _solid_rows(tile: int) -> Array:
+static func _measure_solid_rows(img: Image, tile: int) -> Array:
 	var key := "rows_%d" % tile
 	if _shapes.has(key):
 		return _shapes[key]
-	atlas()
 	var level := 2
 	var ts := TILE >> level
 	var w := (TILE * COLS) >> level
-	var off := _img.get_mipmap_offset(level)
-	var data := _img.get_data()
+	var off := img.get_mipmap_offset(level)
+	var data := img.get_data()
 	var x0 := (tile % COLS) * ts
 	var y0 := (tile / COLS) * ts
 	# per row: leftmost and rightmost painted pixel (as u), or -1 if the row is empty;
@@ -108,6 +111,12 @@ static func _solid_rows(tile: int) -> Array:
 	var out := [lo, hi, bottom, ts]
 	_shapes[key] = out
 	return out
+
+static func _solid_rows(tile: int) -> Array:
+	var key := "rows_%d" % tile
+	if not _shapes.has(key):
+		atlas()
+	return _shapes[key]
 
 ## The narrowest trapezoid that holds everything painted on a bough tile: its
 ## half-widths in u at the trunk end (x) and at the tip (y), the edges straight
@@ -558,6 +567,8 @@ static func _twig(c: Canvas, rng: RandomNumberGenerator, p: Vector2, heading: fl
 		var step := 5.0
 		heading += bend * step / length + rng.randf_range(-0.05, 0.05)
 		var q := p + Vector2(cos(heading), sin(heading)) * step
+		if q.x < 36.0 or q.x > TILE - 36.0 or q.y < 36.0 or q.y > TILE - 36.0:
+			break
 		var t := s / length
 		c.stroke(p, q, lerpf(2.2, 1.3, t), lerpf(2.2, 1.3, t), 70, 86)
 		s += step
@@ -584,8 +595,8 @@ static func _paint_birch_spray(c: Canvas, rng: RandomNumberGenerator) -> void:
 	var twigs := 9
 	for i in twigs:
 		var fx := (i + 0.5) / twigs
-		var end := Vector2(lerpf(34.0, 478.0, fx) + rng.randf_range(-14.0, 14.0), 0.0)
-		end.y = 498.0 - absf(end.x - 256.0) * rng.randf_range(0.25, 0.5) - rng.randf_range(0.0, 60.0)
+		var end := Vector2(clampf(lerpf(46.0, TILE - 46.0, fx) + rng.randf_range(-12.0, 12.0), 44.0, TILE - 44.0), 0.0)
+		end.y = minf(TILE - 42.0, 470.0 - absf(end.x - 256.0) * rng.randf_range(0.25, 0.5) - rng.randf_range(0.0, 56.0))
 		var ctrl := Vector2(lerpf(root.x, end.x, 0.8), lerpf(root.y, end.y, rng.randf_range(0.12, 0.3)))
 		var prev := root
 		var since := 0.0
@@ -608,18 +619,20 @@ static func _paint_birch_spray(c: Canvas, rng: RandomNumberGenerator) -> void:
 			if t > 0.15 and run > next_sprig:
 				run = 0.0
 				next_sprig = rng.randf_range(55.0, 100.0)
-				# a short side twig, hanging straight down
+				# a short side twig, hanging straight down (kept clear of the tile bottom edge)
 				var q := p
 				var hang := Vector2(rng.randf_range(-0.35, 0.35), 1.0).normalized()
-				var sprig_len := rng.randf_range(46.0, 96.0)
-				c.stroke(q, q + hang * sprig_len, 1.6, 1.0, 74, 92)
-				var m := 10.0
-				var sd := 1.0
-				while m < sprig_len:
-					_leaf(c, rng, q + hang * m, hang.rotated(deg_to_rad(rng.randf_range(30.0, 70.0)) * sd), 0.8)
-					sd = -sd
-					m += rng.randf_range(11.0, 16.0)
-				_leaf(c, rng, q + hang * sprig_len, hang, 0.8)
+				var max_len := maxf(0.0, (TILE - 38.0 - q.y) / maxf(hang.y, 0.2))
+				var sprig_len := minf(rng.randf_range(46.0, 96.0), max_len)
+				if sprig_len >= 14.0:
+					c.stroke(q, q + hang * sprig_len, 1.6, 1.0, 74, 92)
+					var m := 10.0
+					var sd := 1.0
+					while m < sprig_len:
+						_leaf(c, rng, q + hang * m, hang.rotated(deg_to_rad(rng.randf_range(30.0, 70.0)) * sd), 0.8)
+						sd = -sd
+						m += rng.randf_range(11.0, 16.0)
+					_leaf(c, rng, q + hang * sprig_len, hang, 0.8)
 			prev = p
 		_leaf(c, rng, end, Vector2(0, 1), 0.8)
 

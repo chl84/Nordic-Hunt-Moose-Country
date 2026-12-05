@@ -54,7 +54,7 @@ void fragment() {
 		float wide = smoothstep(0.66, 0.72, texture(noise_tex, vec2(UV.x * 2.0, UV.y * 6.0)).r);
 		// rough black bark creeping up from the foot, split by pale cracks, and the odd dark scar higher up
 		float creep = texture(noise_tex, vec2(UV.x, UV.y * 0.7)).b;
-		float foot = smoothstep(1.5, 0.15, UV.y + (creep - 0.5) * 1.8) * smoothstep(0.38, 0.52, texture(noise_tex, vec2(UV.x * 2.0, UV.y * 1.9)).g);
+		float foot = (1.0 - smoothstep(0.15, 1.5, UV.y + (creep - 0.5) * 1.8)) * smoothstep(0.38, 0.52, texture(noise_tex, vec2(UV.x * 2.0, UV.y * 1.9)).g);
 		float scar = smoothstep(0.73, 0.78, texture(noise_tex, vec2(UV.x + 0.6, UV.y * 0.9)).r);
 		float dark = clamp(max(max(fine * 0.8, wide * 0.7), max(foot, scar)), 0.0, 1.0) * pale;
 		alb = mix(alb, vec3(0.04, 0.036, 0.034), dark * 0.93);

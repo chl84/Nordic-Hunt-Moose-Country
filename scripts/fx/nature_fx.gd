@@ -136,6 +136,10 @@ func _breath_emitter(count: int, life: float, s0: float, s1: float, peak: float,
 	p.mesh = q
 	p.one_shot = true
 	p.emitting = false
+	p.visible = false
+	p.finished.connect(func():
+		if not p.emitting:
+			p.visible = false)
 	p.explosiveness = 0.75
 	p.local_coords = false
 	p.amount = count
@@ -214,6 +218,7 @@ func _puff(p: CPUParticles3D, v: Vector3, tint: Color) -> void:
 	p.initial_velocity_min = v.length() * 0.85
 	p.initial_velocity_max = v.length() * 1.15
 	p.color = tint
+	p.visible = true
 	p.restart()
 	p.emitting = true
 
@@ -247,7 +252,7 @@ func _build_leaves() -> void:
 ## The gust passing over `p` (0..1): atmo_gust() in atmo.gdshaderinc, on the CPU, so the
 ## leaves come off and blow about when the grass leans.
 func gust_at(p: Vector3) -> float:
-	var time := fmod(Time.get_ticks_msec() * 0.001, 3600.0)
+	var time := fmod(G.shader_time, 3600.0)
 	var wd: Vector2 = G.wind.dir if G.wind else Vector2(0.8, 0.6)
 	var xz := Vector2(p.x, p.z)
 	var uv := Vector2(xz.dot(wd) * 0.014 - time * 0.1, xz.dot(Vector2(-wd.y, wd.x)) * 0.006)

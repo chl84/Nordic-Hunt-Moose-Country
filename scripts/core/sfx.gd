@@ -29,6 +29,23 @@ func _ready() -> void:
 		add_child(p3)
 		_pool3d.append(p3)
 
+func _exit_tree() -> void:
+	_delayed.clear()
+	for p in _pool2d:
+		if is_instance_valid(p):
+			p.stop()
+			p.stream = null
+	for p in _pool3d:
+		if is_instance_valid(p):
+			p.stop()
+			p.stream = null
+	for p in _loops.values():
+		if is_instance_valid(p):
+			(p as AudioStreamPlayer).stop()
+			(p as AudioStreamPlayer).stream = null
+	_loops.clear()
+	bank.clear()
+
 func _load_bank() -> void:
 	var d := DirAccess.open(DIR)
 	if d == null:
@@ -99,6 +116,12 @@ func play_at_delayed(sound: String, pos: Vector3, listener: Vector3, vol_db := 0
 
 func call_later(delay: float, fn: Callable) -> void:
 	_delayed.append([delay, fn])
+
+## Drop sounds still waiting to be played (the scene is about to be rebuilt).
+func clear_pending() -> void:
+	_delayed.clear()
+	for p in _pool3d:
+		p.stop()
 
 ## Looping bed; returns the player so callers can drive its volume.
 func loop(sound: String, bus := "Ambience", vol_db := -60.0) -> AudioStreamPlayer:

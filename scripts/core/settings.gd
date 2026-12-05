@@ -51,6 +51,7 @@ const PRESET_NAMES := ["Low", "Medium", "High", "Ultra", "Custom"]
 
 var data := {}
 var dynamic_factor := 1.0     ## lowered at runtime when the frame rate sags
+var _last_shadow_size := -1
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -67,6 +68,15 @@ func set_v(key: String, value, emit := true) -> void:
 	data[key] = value
 	if emit:
 		apply()
+
+## Live audio volume preview while dragging a slider (avoids disk writes and shadow rebuilds).
+func preview_audio(key: String, value: float) -> void:
+	data[key] = value
+	match key:
+		"vol_master": _set_bus("Master", value)
+		"vol_sfx": _set_bus("SFX", value)
+		"vol_ambience": _set_bus("Ambience", value)
+		"vol_music": _set_bus("Music", value)
 
 func apply_preset(index: int) -> void:
 	data["preset"] = index
@@ -128,7 +138,10 @@ func apply() -> void:
 		vp.scaling_3d_scale = clampf(float(data["render_scale"]) * dynamic_factor, 0.5, 1.0)
 		vp.msaa_3d = [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X][clampi(int(data["msaa"]), 0, 2)]
 	var sh: int = clampi(int(data["shadows"]), 0, 3)
-	RenderingServer.directional_shadow_atlas_set_size([1024, 1024, 2048, 4096][sh], true)
+	var sh_size: int = [1024, 1024, 2048, 4096][sh]
+	if sh_size != _last_shadow_size:
+		_last_shadow_size = sh_size
+		RenderingServer.directional_shadow_atlas_set_size(sh_size, true)
 	_set_bus("Master", data["vol_master"])
 	_set_bus("SFX", data["vol_sfx"])
 	_set_bus("Ambience", data["vol_ambience"])

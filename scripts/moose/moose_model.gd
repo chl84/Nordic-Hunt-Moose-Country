@@ -91,6 +91,10 @@ const RAG := [
 static var _meshes := {}
 static var _material: ShaderMaterial
 
+static func clear_cache() -> void:
+	_meshes.clear()
+	_material = null
+
 ## Vertex alpha tells the shader what a surface is (see moose.gdshader).
 const FUR := 1.0
 const ANTLER := 0.6

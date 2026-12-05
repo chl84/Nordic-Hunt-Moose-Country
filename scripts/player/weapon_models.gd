@@ -7,6 +7,9 @@ const VIEW_FOV := 54.0
 
 static var _mats := {}
 
+static func clear_cache() -> void:
+	_mats.clear()
+
 class Kits:
 	var k := {}
 	func m(mat_name: String) -> MeshKit:

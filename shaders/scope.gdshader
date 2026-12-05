@@ -17,7 +17,7 @@ void fragment() {
 	vec2 q = p - shift;
 	if (mode == 1) {
 		float d = min(length(q - vec2(-0.2, 0.0)), length(q - vec2(0.2, 0.0)));
-		float vis = smoothstep(radius, radius - 0.018, d);
+		float vis = 1.0 - smoothstep(radius - 0.018, radius, d);
 		float vig = smoothstep(radius * 0.6, radius, d) * 0.4;
 		COLOR = vec4(0.0, 0.0, 0.0, (1.0 - vis * (1.0 - vig)) * alpha);
 	} else {
@@ -25,8 +25,8 @@ void fragment() {
 		float sr = sin(roll);
 		vec2 rq = vec2(q.x * cr - q.y * sr, q.x * sr + q.y * cr);
 		float d = length(q);
-		float edge = smoothstep(radius, radius - 0.007, d);
-		float sh = smoothstep(radius * 1.04, radius * 0.78, length(q - shadow));
+		float edge = 1.0 - smoothstep(radius - 0.007, radius, d);
+		float sh = 1.0 - smoothstep(radius * 0.78, radius * 1.04, length(q - shadow));
 		float vis = edge * sh;
 		float vig = smoothstep(radius * 0.5, radius, d) * 0.38;
 		float a = 1.0 - vis * (1.0 - vig);

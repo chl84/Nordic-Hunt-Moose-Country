@@ -10,6 +10,8 @@ render_mode unshaded, blend_mix, depth_draw_never, cull_disabled, fog_disabled, 
 uniform float amount = 0.0;          // 0..1: how many of the drops fall
 uniform float snow = 0.0;            // 0 rain, 1 snow
 uniform vec3 box = vec3(34.0, 22.0, 34.0);
+uniform vec2 drift_pos = vec2(0.0);  // integrated horizontal wind displacement, wrapped mod box.xz
+uniform float fall_t = 0.0;          // elapsed precipitation time (pauses cleanly)
 
 varying float a_v;
 varying vec2 q_uv;
@@ -24,9 +26,9 @@ void vertex() {
 		float fall = mix(8.5, 1.05, snow) * (0.85 + 0.3 * seed.b);
 		vec3 drift = vec3(atmo_wind.x, 0.0, atmo_wind.y) * atmo_wind.w * mix(0.3, 0.75, snow);
 		vec3 vel = drift - vec3(0.0, fall, 0.0);
-		vec3 p = seed.rgb * box + vel * TIME;
+		vec3 p = seed.rgb * box + vec3(drift_pos.x, -fall * fall_t, drift_pos.y);
 		if (snow > 0.5) {
-			p.xz += vec2(sin(TIME * 0.8 + seed.a * 40.0), cos(TIME * 1.1 + seed.r * 30.0)) * 0.35;
+			p.xz += vec2(sin(fall_t * 0.8 + seed.a * 40.0), cos(fall_t * 1.1 + seed.r * 30.0)) * 0.35;
 		}
 		vec3 cam = CAMERA_POSITION_WORLD;
 		vec3 rel = mod(p - cam + box * 0.5, box) - box * 0.5;
@@ -45,9 +47,14 @@ void vertex() {
 			VERTEX = centre + (right * c.x + up * c.y) * s * 2.0 * grow;
 			a_v /= grow;
 		} else {
-			vec3 along = normalize(vel);
-			vec3 to_cam = normalize(cam - centre);
-			vec3 side = normalize(cross(along, to_cam) + vec3(1e-4));
+			float vlen = length(vel);
+			vec3 along = vlen > 1e-4 ? vel / vlen : vec3(0.0, -1.0, 0.0);
+			vec3 to_cam_v = cam - centre;
+			float tclen = length(to_cam_v);
+			vec3 to_cam = tclen > 1e-4 ? to_cam_v / tclen : INV_VIEW_MATRIX[2].xyz;
+			vec3 cr = cross(along, to_cam);
+			float crlen = length(cr);
+			vec3 side = crlen > 1e-4 ? cr / crlen : right;
 			float grow = max(1.0, d / 5.0);
 			VERTEX = centre + along * c.y * (0.5 + 0.25 * seed.g) + side * c.x * 0.011 * grow;
 			a_v /= grow;
@@ -66,7 +73,7 @@ void fragment() {
 		col = vec3(0.93, 0.94, 0.97) * light;
 		ALPHA = a_v * shape * 0.9;
 	} else {
-		shape = (1.0 - smoothstep(0.15, 0.5, abs(c.x))) * smoothstep(0.5, 0.15, abs(c.y));
+		shape = (1.0 - smoothstep(0.15, 0.5, abs(c.x))) * (1.0 - smoothstep(0.15, 0.5, abs(c.y)));
 		col = mix(atmo_horizon, vec3(0.85, 0.87, 0.9), 0.5) * light;
 		ALPHA = a_v * shape * 0.3;
 	}

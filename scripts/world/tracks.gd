@@ -107,14 +107,21 @@ func clear() -> void:
 		_mm_b.set_instance_transform(i, Transform3D(Basis.IDENTITY.scaled(Vector3.ZERO), Vector3(0, -500, 0)))
 	_pi = 0
 	_bi = 0
+	_sense_t = 0.0
+	_trail_t = 0.0
 	clock = 0.0
+	for m in [_mat_p, _mat_b]:
+		m.set_shader_parameter("sense_strength", 0.0)
+		m.set_shader_parameter("trail_strength", 0.0)
+		m.set_shader_parameter("trail_id", -1.0)
 
 func _ground_xf(pos: Vector3, heading: Vector2, size: float) -> Transform3D:
 	var n: Vector3 = G.terrain.normal(pos.x, pos.z)
 	var fwd := Vector3(heading.x, 0, heading.y)
 	if fwd.length_squared() < 0.001:
 		fwd = Vector3.FORWARD
-	var x := n.cross(fwd).normalized()
+	# PlaneMesh UV.y = 0 (pointed toe tips) lies at local -Z, so basis +Z must point along -fwd.
+	var x := fwd.cross(n).normalized()
 	var z := x.cross(n).normalized()
 	var p := Vector3(pos.x, G.terrain.height(pos.x, pos.z), pos.z) + n * 0.035
 	return Transform3D(Basis(x * size, n * size, z * size), p)

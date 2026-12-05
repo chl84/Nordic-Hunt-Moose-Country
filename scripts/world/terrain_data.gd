@@ -9,6 +9,11 @@ const N := 513              ## grid samples per side
 const CELL := 2.0           ## metres between samples
 const PLAY_RADIUS := 425.0
 const VERSION := 8
+const HOME := 1905          ## Moose Country, the valley every hunter starts in
+
+const NAME_A := ["Elg", "Bjørn", "Ulv", "Rev", "Gaupe", "Tiur", "Orre", "Ørne", "Gran", "Furu", "Bjørke", "Myr",
+	"Stor", "Vesle", "Kvit", "Svart", "Raud", "Lang", "Djup", "Mose", "Kalv", "Hjort", "Ospe", "Kråke"]
+const NAME_B := ["dalen", "lia", "skogen", "myra", "åsen", "heia", "vollen", "tjønna", "marka", "fjellet", "bekken", "haugen"]
 
 var seed_v := 1905
 var heights := PackedFloat32Array()
@@ -42,7 +47,7 @@ var n_forest := FastNoiseLite.new()
 var n_species := FastNoiseLite.new()
 var n_patch := FastNoiseLite.new()
 
-func _init(p_seed := 1905) -> void:
+func _init(p_seed := HOME) -> void:
 	seed_v = p_seed
 	_noise(n_base, 0, 0.0026, 4)
 	_noise(n_detail, 1, 0.021, 3)
@@ -52,6 +57,83 @@ func _init(p_seed := 1905) -> void:
 	_noise(n_forest, 5, 0.0068, 3)
 	_noise(n_species, 6, 0.0042, 2)
 	_noise(n_patch, 7, 0.03, 2)
+	if seed_v != HOME:
+		_make_lakes()
+
+## What the hunters call the valley grown from `seed`.
+static func valley_name(seed: int) -> String:
+	if seed == HOME:
+		return "Moose Country"
+	var h := absi(seed * 2654435761) % 1000003
+	return NAME_A[h % NAME_A.size()] + NAME_B[(h / NAME_A.size()) % NAME_B.size()]
+
+## Lakes for a valley of its own (Moose Country keeps its hand-placed ones): a big lake
+## in the lowest hollow near the middle, where the cabin stands, and three or four
+## smaller ones round it, each in a hollow of its own and well apart.
+func _make_lakes() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v * 977 + 13
+	lakes = []
+	var made := []
+	# the big lake
+	var best := []
+	var best_s := INF
+	for i in 70:
+		var a := rng.randf() * TAU
+		var r := sqrt(rng.randf()) * 90.0
+		var c := Vector2(cos(a), sin(a)) * r
+		var rx := rng.randf_range(150.0, 200.0)
+		var rz := rng.randf_range(100.0, 130.0)
+		if rng.randf() < 0.5:
+			var t := rx
+			rx = rz
+			rz = t
+		var s := _lowness(c, rx, rz) + r * 0.03
+		if s < best_s:
+			best_s = s
+			best = [c.x, c.y, rx, rz, rng.randf_range(8.0, 11.0)]
+	made.append(best)
+	# the small ones
+	var count := rng.randi_range(3, 4)
+	var spread := 1.25
+	var guard := 0
+	while made.size() < count + 1 and guard < 6:
+		guard += 1
+		var pick := []
+		var pick_s := INF
+		for i in 220:
+			var a := rng.randf() * TAU
+			var r := rng.randf_range(165.0, 300.0)
+			var c := Vector2(cos(a), sin(a)) * r
+			var rx := rng.randf_range(48.0, 95.0)
+			var rz := rng.randf_range(44.0, 90.0)
+			if r + maxf(rx, rz) > 345.0:
+				continue
+			var ok := true
+			for L in made:
+				if c.distance_to(Vector2(L[0], L[1])) < (maxf(rx, rz) + maxf(L[2], L[3])) * spread:
+					ok = false
+					break
+			if not ok:
+				continue
+			var s := _lowness(c, rx, rz)
+			if s < pick_s:
+				pick_s = s
+				pick = [c.x, c.y, rx, rz, rng.randf_range(3.0, 6.0)]
+		if pick.is_empty():
+			spread = maxf(spread - 0.15, 1.0)     # crowded: let them sit a little closer
+			continue
+		made.append(pick)
+		guard = 0
+	lakes = made
+
+## How high the land stands over an ellipse (the lower, the better a lake sits there).
+func _lowness(c: Vector2, rx: float, rz: float) -> float:
+	var sum := height_fn(c.x, c.y)
+	for k in 8:
+		var a := TAU * k / 8.0
+		sum += height_fn(c.x + cos(a) * rx * 0.75, c.y + sin(a) * rz * 0.75)
+	return sum / 9.0
 
 func _noise(nz: FastNoiseLite, salt: int, freq: float, octaves: int) -> void:
 	nz.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
@@ -230,27 +312,85 @@ func place_sites() -> void:
 	exclusions.append(Vector3(site.x, site.y, 17.0))
 	clear_zones.append(Vector3(site.x, site.y, 10.5))
 	var fwd := Vector2(sin(cabin_yaw), cos(cabin_yaw))
-	var sp := site + fwd * 8.5 + Vector2(fwd.y, -fwd.x) * 2.5
+	var right := Vector2(fwd.y, -fwd.x)
+	var sp := site + fwd * 8.5 + right * 2.5
 	spawn_pos = Vector3(sp.x, height(sp.x, sp.y), sp.y)
 	spawn_yaw = cabin_yaw
 	exclusions.append(Vector3(sp.x, sp.y, 8.0))
+	clear_zones.append(Vector3(sp.x, sp.y, 4.5))
+	# keep the pier approach and shoreline entrance clear of trees and boulders
+	var pier_p := site + fwd * 6.0 + right * 5.0
+	for i in 80:
+		if height(pier_p.x, pier_p.y) < 0.35:
+			break
+		pier_p += fwd
+	var pier_shore := pier_p - fwd * 2.0
+	exclusions.append(Vector3(pier_shore.x, pier_shore.y, 9.0))
+	clear_zones.append(Vector3(pier_shore.x, pier_shore.y, 4.5))
 	# the menu camera stands on the slope in front of the cabin, the morning sun behind it
-	var mc := site + fwd * 13.0 + Vector2(fwd.y, -fwd.x) * 10.0
+	var mc := site + fwd * 13.0 + right * 10.0
 	menu_cam_pos = Vector3(mc.x, maxf(height(mc.x, mc.y), 0.6), mc.y)
 	exclusions.append(Vector3(mc.x, mc.y, 10.0))
 	clear_zones.append(Vector3(mc.x, mc.y, 4.0))
 	# hunting towers overlooking the smaller lakes' bogs
-	for spec in [[1, 35.0], [2, 150.0], [3, -40.0], [0, 20.0]]:
+	var specs := [[1, 35.0], [2, 150.0], [3, -40.0], [0, 20.0]]
+	if seed_v != HOME:
+		specs = []
+		for li in range(1, mini(lakes.size(), 4)):
+			var lk: Array = lakes[li]
+			specs.append([li, rad_to_deg(atan2(-lk[0], -lk[1])) + 25.0 * (1.0 if li % 2 == 0 else -1.0)])
+		specs.append([0, 20.0])
+	var taken: Array = [site]
+	for spec in specs:
 		var Lk: Array = lakes[spec[0]]
 		var lc := Vector2(Lk[0], Lk[1])
 		var t := _walk_to_shore(lc, deg_to_rad(spec[1]), 3.0, 26.0)
+		if seed_v != HOME:
+			# turn round the lake until the tower stands well clear of the cabin and the others
+			var best_t := t
+			var best_ok := _site_clear(t, taken)
+			var best_sep := -1.0
+			if not best_ok:
+				for k in [1, -1, 2, -2, 3, -3, 4, -4]:
+					var cand := _walk_to_shore(lc, deg_to_rad(spec[1] + k * 40.0), 3.0, 26.0)
+					if _site_clear(cand, taken):
+						best_t = cand
+						best_ok = true
+						break
+					if cand.length() <= 400.0 and height(cand.x, cand.y) >= 0.5:
+						var sep := INF
+						for o in taken:
+							sep = minf(sep, cand.distance_to(o))
+						if sep > best_sep:
+							best_sep = sep
+							best_t = cand
+			t = best_t
+			if not best_ok and (t.length() > 400.0 or height(t.x, t.y) < 0.5):
+				continue
+		taken.append(t)
 		var pos := Vector3(t.x, height(t.x, t.y), t.y)
 		tower_sites.append([pos, atan2(lc.x - t.x, lc.y - t.y)])
 		exclusions.append(Vector3(t.x, t.y, 13.0))
 		clear_zones.append(Vector3(t.x, t.y, 3.2))
 
+func _site_clear(t: Vector2, taken: Array) -> bool:
+	if t.length() > 400.0 or height(t.x, t.y) < 0.5:
+		return false
+	for o in taken:
+		if t.distance_to(o) < 100.0:
+			return false
+	return true
+
 func in_clear_zone(x: float, z: float) -> bool:
 	for e in clear_zones:
+		var dx: float = x - e.x
+		var dz: float = z - e.y
+		if dx * dx + dz * dz < e.z * e.z:
+			return true
+	return false
+
+func in_exclusion(x: float, z: float) -> bool:
+	for e in exclusions:
 		var dx: float = x - e.x
 		var dz: float = z - e.y
 		if dx * dx + dz * dz < e.z * e.z:
@@ -338,6 +478,8 @@ func load_cache() -> bool:
 	return heights.size() == N * N
 
 func save_cache() -> void:
+	if G.no_save and seed_v != HOME:
+		return            # (test runs leave no valleys behind in the player's data)
 	var f := FileAccess.open(_cache_path(), FileAccess.WRITE)
 	if f:
 		f.store_buffer(heights.to_byte_array())

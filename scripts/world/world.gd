@@ -59,12 +59,12 @@ func build(seed_v := 1905) -> void:
 	data.ready = true
 	_log("fields")
 
-	noise_tex = WorldUtil.noise_texture(512, seed_v)
+	noise_tex = WorldUtil.noise_texture(512, seed_v, [0.012, 0.02, 0.016], false)
 	terrain_mat = ShaderMaterial.new()
 	terrain_mat.shader = load("res://shaders/terrain.gdshader")
 	terrain_mat.set_shader_parameter("map_tex", map_tex)
 	terrain_mat.set_shader_parameter("noise_tex", noise_tex)
-	terrain_mat.set_shader_parameter("detail_tex", WorldUtil.noise_texture(256, seed_v + 900, [0.055, 0.1, 0.075]))
+	terrain_mat.set_shader_parameter("detail_tex", WorldUtil.noise_texture(256, seed_v + 900, [0.055, 0.1, 0.075], false))
 	terrain_mat.set_shader_parameter("use_map", true)
 	far_mat = terrain_mat.duplicate()
 	far_mat.shader = load("res://shaders/terrain_far.gdshader")
@@ -112,7 +112,9 @@ func _apply_settings() -> void:
 	for m in _chunks_lo:
 		m.visibility_range_begin = lod
 	if water_mat:
-		water_mat.set_shader_parameter("ripple", 1.0 if int(Settings.get_v("water_quality")) > 0 else 0.6)
+		var full := int(Settings.get_v("water_quality")) > 0
+		water_mat.set_shader_parameter("ripple", 1.0 if full else 0.6)
+		water_mat.set_shader_parameter("shore_trees", full)
 
 # ----------------------------------------------------------------- terrain
 func _add_chunk(cx: int, cz: int) -> void:
@@ -268,7 +270,7 @@ func _skyline_texture() -> ImageTexture:
 	var n := 256
 	var bytes := PackedByteArray()
 	bytes.resize(n)
-	var c := Vector2(40.0, 30.0)
+	var c := Vector2(float(data.lakes[0][0]), float(data.lakes[0][1])) if not data.lakes.is_empty() else Vector2(40.0, 30.0)
 	for i in n:
 		var az := TAU * (float(i) + 0.5) / n - PI     # the shader looks this up with atan(x, z)
 		var dirv := Vector2(sin(az), cos(az))

@@ -15,6 +15,11 @@ static var _font: Font
 static var _bold: Font
 static var _theme: Theme
 
+static func clear_cache() -> void:
+	_font = null
+	_bold = null
+	_theme = null
+
 static func font() -> Font:
 	if _font == null:
 		var f := SystemFont.new()

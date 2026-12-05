@@ -4,10 +4,13 @@ extends RefCounted
 
 static var _cache := {}
 
+static func clear_cache() -> void:
+	_cache.clear()
+
 ## Seamless RGB noise texture: three independent fBm channels.
-static func noise_texture(size: int, seed_v: int, freqs: Array = [0.012, 0.02, 0.016]) -> ImageTexture:
+static func noise_texture(size: int, seed_v: int, freqs: Array = [0.012, 0.02, 0.016], cache := true) -> ImageTexture:
 	var key := "%d_%d_%s" % [size, seed_v, str(freqs)]
-	if _cache.has(key):
+	if cache and _cache.has(key):
 		return _cache[key]
 	var chans: Array[PackedByteArray] = []
 	for k in 3:
@@ -34,7 +37,8 @@ static func noise_texture(size: int, seed_v: int, freqs: Array = [0.012, 0.02, 0
 	var rgba := Image.create_from_data(size, size, false, Image.FORMAT_RGBA8, out)
 	rgba.generate_mipmaps()
 	var tex := ImageTexture.create_from_image(rgba)
-	_cache[key] = tex
+	if cache:
+		_cache[key] = tex
 	return tex
 
 ## Soft round blob (white centre -> transparent edge) for particles and flashes.

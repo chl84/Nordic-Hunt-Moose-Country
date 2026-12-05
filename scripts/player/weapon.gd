@@ -32,6 +32,7 @@ var _anim_len := 1.0
 var _anim_ev := 0
 var _pending_id := ""
 var _lower := 0.0
+var _sprint_k := 0.0
 var _reload_pose := 0.0
 var _kick_pos := V0
 var _kick_pos_v := V0
@@ -101,17 +102,22 @@ func busy() -> bool:
 	return state != "idle"
 
 # ------------------------------------------------------------------ equip
-func equip(new_id: String, instant := false) -> void:
+func equip(new_id: String, instant := false) -> bool:
 	if new_id == id and root != null:
-		return
+		return true
 	if instant or root == null:
 		_swap(new_id)
 		_lower = 1.0
+		_sprint_k = 0.0
 		state = "raise"
+		return true
 	elif state == "idle" or state == "reload_loop":
 		_pending_id = new_id
+		_queued_reload = false
 		_stop_anim()
 		state = "lower"
+		return true
+	return false
 
 ## Build (once) the models of these rifles so the first switch is instant.
 func preload_models(ids: Array) -> void:
@@ -164,6 +170,9 @@ func _swap(new_id: String) -> void:
 	_grab_r_t = 0.0
 	_grab_l_t = 0.0
 	_reload_pose = 0.0
+	_queued_reload = false
+	_fire_cool = 0.0
+	_sprint_k = 0.0
 	weapon_changed.emit(id)
 
 # -------------------------------------------------------------- animation
@@ -284,7 +293,7 @@ func _eject(count: int) -> void:
 
 # ------------------------------------------------------------------ firing
 func _try_fire() -> void:
-	if _fire_cool > 0.0:
+	if _fire_cool > 0.0 or _lower > 0.25 or _sprint_k > 0.45 or player.binoc_k > 0.2:
 		return
 	if state == "reload_loop" or state == "reload_in":
 		if rounds() > 0:
@@ -356,6 +365,10 @@ func _start_reload() -> void:
 # ----------------------------------------------------------------- update
 func _process(dt: float) -> void:
 	if root == null or player == null:
+		return
+	if not player.active:
+		_flash.visible = false
+		_flash_light.light_energy = 0.0
 		return
 	var active: bool = enabled and player.controls_enabled() and not lowered_by_player
 	_fire_cool = maxf(_fire_cool - dt, 0.0)
@@ -472,32 +485,34 @@ func _update_pose(dt: float) -> void:
 	sl = G.spring(_lag.y, _lag_v.y, lag_target.y, 11.0, 0.75, dt)
 	_lag.y = sl[0]
 	_lag_v.y = sl[1]
-	# walk bob + breathing
+	# walk bob + breathing (fades to zero at full ADS so iron sights / red dot stay on the bullet axis)
+	var e := smoothstep(0.0, 1.0, ads)
 	_idle_t += dt
 	var move := player.speed_ratio()
 	_bob += dt * (5.2 + 7.5 * move) * (1.0 if player.on_ground else 0.3)
-	var bob_amt := move * (1.0 - ads * 0.85)
+	var bob_amt := move * (1.0 - e)
 	var bob := Vector3(sin(_bob) * 0.011, -absf(cos(_bob)) * 0.012, 0.0) * bob_amt
-	bob += Vector3(sin(_idle_t * 0.9) * 0.0016, sin(_idle_t * 1.5) * 0.0022, 0.0) * (1.0 - ads * 0.7)
-	bob.y += clampf(-player.vel.y * 0.006, -0.03, 0.03)
+	bob += Vector3(sin(_idle_t * 0.9) * 0.0016, sin(_idle_t * 1.5) * 0.0022, 0.0) * (1.0 - e)
+	bob.y += clampf(-player.vel.y * 0.006, -0.03, 0.03) * (1.0 - e)
 
-	var want_lower := 1.0 if (lowered_by_player or (player.sprinting and state == "idle")) else 0.0
+	var want_lower := 1.0 if lowered_by_player else 0.0
 	if state != "lower" and state != "raise":
 		_lower = move_toward(_lower, want_lower, dt / 0.2)
+	var want_sprint := 1.0 if (player.sprinting and not lowered_by_player and state == "idle") else 0.0
+	_sprint_k = move_toward(_sprint_k, want_sprint, dt / (0.2 if want_sprint > _sprint_k else 0.16))
 	var low := smoothstep(0.0, 1.0, _lower)
-	var sprint_pose := player.sprinting and not lowered_by_player and state == "idle"
-	var low_pos := Vector3(-0.04, -0.06, 0.03) if sprint_pose else Vector3(0.03, -0.3, 0.12)
-	var low_rot := Vector3(-8, 34, 14) if sprint_pose else Vector3(-42, 16, 6)
+	var spr := smoothstep(0.0, 1.0, _sprint_k) * (1.0 - low)
 
-	var e := smoothstep(0.0, 1.0, ads)
 	var hip: Vector3 = model["hip_pos"]
 	var hip_r: Vector3 = model["hip_rot"]
 	var ads_pos := Vector3(0.0, -float(model["sight_y"]), float(model["eye_f"]))
 	var pos := hip.lerp(ads_pos, e)
 	var rot := hip_r.lerp(V0, e)
 	var anim_w := lerpf(1.0, 0.75, e)
-	pos += rig_pos * anim_w + bob + _kick_pos * Vector3(0.01, 0.012, 0.022) * lerpf(1.0, 0.55, e) + low_pos * low
-	rot += rig_rot * anim_w + Vector3(_lag.y, _lag.x, _lag.x * 0.6) * (1.0 - e * 0.6) + low_rot * low
+	pos += rig_pos * anim_w + bob + _kick_pos * Vector3(0.01, 0.012, 0.022) * lerpf(1.0, 0.55, e)
+	pos += Vector3(0.03, -0.3, 0.12) * low + Vector3(-0.04, -0.06, 0.03) * spr
+	rot += rig_rot * anim_w + Vector3(_lag.y, _lag.x, _lag.x * 0.6) * (1.0 - e)
+	rot += Vector3(-42, 16, 6) * low + Vector3(-8, 34, 14) * spr
 	rot += Vector3(_kick_rot.x * 0.11, _kick_rot.y * 0.12, _kick_rot.z * 0.12) * lerpf(1.0, 0.4, e)
 	root.position = pos
 	root.rotation = Vector3(deg_to_rad(rot.x), deg_to_rad(rot.y), deg_to_rad(rot.z))
@@ -555,8 +570,33 @@ func reset_for_hunt() -> void:
 	loaded.clear()
 	if id != "":
 		loaded[id] = mag_size()
-	state = "idle"
 	_stop_anim()
+	for part_name in parts:
+		(parts[part_name] as Node3D).transform = rest[part_name]
 	ads = 0.0
 	_lower = 1.0
+	_sprint_k = 0.0
+	_reload_pose = 0.0
+	_queued_reload = false
+	_pending_id = ""
+	_fire_cool = 0.0
+	_flash_t = 0.0
+	flash_amount = 0.0
+	if _flash:
+		_flash.visible = false
+	if _flash_light:
+		_flash_light.light_energy = 0.0
+	_kick_pos = V0
+	_kick_pos_v = V0
+	_kick_rot = V0
+	_kick_rot_v = V0
+	_lag = Vector2.ZERO
+	_lag_v = Vector2.ZERO
+	_grab_r = 0.0
+	_grab_l = 0.0
+	_grab_r_t = 0.0
+	_grab_l_t = 0.0
+	lowered_by_player = false
+	scope_shift = Vector2.ZERO
+	scope_roll = 0.0
 	state = "raise"

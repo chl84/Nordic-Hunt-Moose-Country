@@ -60,7 +60,7 @@ void fragment() {
 	// the room: dark by day; at dusk a warm pool of lamplight
 	float pool = exp(-length((at_b - vec2(size.x * 0.5, size.y * 0.35)) / vec2(1.4, 1.0)));
 	// (by day the far wall catches a little light from the other windows; the floor is darker)
-	float back = smoothstep(size.y * 1.3, size.y * 0.4, at_b.y);
+	float back = 1.0 - smoothstep(size.y * 0.4, size.y * 1.3, at_b.y);
 	vec3 room = vec3(0.075, 0.062, 0.05) * (0.3 + 0.7 * day) * mix(0.55, 1.0, back) + lamp * glow * (0.22 + 0.95 * pool);
 	vec3 cur = cloth * folds * (0.36 * day + lamp * glow * 0.85);
 	vec3 inside = mix(room, cur, curtain);
@@ -68,5 +68,5 @@ void fragment() {
 	float dust = smoothstep(0.55, 0.85, texture(noise_tex, UV * 1.6 + seed).b) * 0.12;
 	vec3 col = mix(inside, refl, fres * (1.0 - glow * 0.45)) + refl * dust;
 	vec4 haze = atmo_fogging(wpos, CAMERA_POSITION_WORLD);
-	ALBEDO = sqrt(col * col * (1.0 - haze.a) + haze.rgb * haze.rgb * haze.a);
+	ALBEDO = sqrt(max(col * col * max(1.0 - haze.a, 0.0) + haze.rgb * haze.rgb * haze.a, vec3(0.0)));
 }

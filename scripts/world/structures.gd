@@ -8,6 +8,9 @@ extends Node3D
 const TOWER_H := 4.3
 const PIER_Y := 0.55
 const FLOOR_H := 0.45
+const _MASK_WALK := 1
+const _MASK_RAY := 2
+const _MASK_BOTH := 3
 
 # The cabin, in cabin space: +Z faces the lake (the door side), +X is the woodshed end.
 const CW := 7.2                  ## outside length of the walls (x)
@@ -61,6 +64,7 @@ var pier_xf := Transform3D.IDENTITY
 var pier_inv := Transform3D.IDENTITY
 var pier_len := 12.0
 var towers: Array = []          ## [Vector3 base, float yaw]
+var _extra_solids: Array = []   ## [{xf, inv, center, radius, boxes: [[AABB, kind, mask]]}]
 var mat: ShaderMaterial
 var glass_mat: ShaderMaterial
 var glow_mat: StandardMaterial3D
@@ -73,6 +77,11 @@ var _lit := -1.0
 
 func build(p_data: TerrainData) -> void:
 	data = p_data
+	solids.clear()
+	floors.clear()
+	bare.clear()
+	towers.clear()
+	_extra_solids.clear()
 	_rng.seed = 1905
 	_lumps.seed = 77
 	_lumps.frequency = 1.0
@@ -419,8 +428,8 @@ func _slope(k: MeshKit, side: float, ridge_y: float, pitch: float, x0: float, x1
 	# turf, on a grid so it can be lumpy
 	var t0 := 0.13 if top_log else 0.0
 	var t1 := s_end - (0.13 if has_log else 0.0)
-	var xa := x0 + 0.06
-	var xb := x1 - 0.06
+	var xa := x0 + (0.06 if opt.get("inset0", true) else 0.0)
+	var xb := x1 - (0.06 if opt.get("inset1", true) else 0.0)
 	var nx := maxi(2, int(ceil((xb - xa) / 0.32)))
 	var ns := maxi(2, int(ceil((t1 - t0) / 0.28)))
 	var row := nx + 1
@@ -537,9 +546,9 @@ func _main_roof(k: MeshKit) -> void:
 	# where the porch roof joins the front slope the eave stops at the wall
 	var g0 := DOOR_X - 0.8
 	var g1 := DOOR_X + 0.8
-	_slope(k, 1.0, ridge, PITCH, x0, g0, run, {"log": true, "tails": wall_s, "fringe": true, "edge1": true})
-	_slope(k, 1.0, ridge, PITCH, g1, x1, run, {"log": true, "tails": wall_s, "fringe": true, "edge0": true})
-	_slope(k, 1.0, ridge, PITCH, g0, g1, wall_s, {"end_face": true})
+	_slope(k, 1.0, ridge, PITCH, x0, g0, run, {"log": true, "tails": wall_s, "fringe": true, "edge1": true, "inset1": false})
+	_slope(k, 1.0, ridge, PITCH, g1, x1, run, {"log": true, "tails": wall_s, "fringe": true, "edge0": true, "inset0": false})
+	_slope(k, 1.0, ridge, PITCH, g0, g1, wall_s, {"end_face": true, "inset0": false, "inset1": false})
 	for e in [[x0, -1.0], [x1, 1.0]]:
 		for side in [-1.0, 1.0]:
 			_barge(k, e[0], side, ridge, PITCH, run, true, TRIM, e[1])
@@ -972,20 +981,20 @@ func _build_pier() -> void:
 		k.box_at(Vector3(0, PIER_Y - 0.12, z), Vector3(1.5, 0.1, 0.1), post)
 	k.box_at(Vector3(-0.68, PIER_Y - 0.1, pier_len * 0.5), Vector3(0.08, 0.12, pier_len), post)
 	k.box_at(Vector3(0.68, PIER_Y - 0.1, pier_len * 0.5), Vector3(0.08, 0.12, pier_len), post)
-	# rowing boat moored at the end
+	# rowing boat moored at the end (outer keel sits in water; inner floor & sole sit dry above y = 0)
 	var bk := MeshKit.new()
-	bk.xf = Transform3D(Basis.from_euler(Vector3(0.0, 0.25, 0.04)), Vector3(1.75, -0.16, pier_len - 3.2))
+	bk.xf = Transform3D(Basis.from_euler(Vector3(0.0, 0.25, 0.04)), Vector3(1.75, -0.045, pier_len - 3.2))
 	var rings := []
 	var cols := []
 	var outer_c := Color(0.36, 0.13, 0.09, PAINT * 0.1)
 	var inner_c := Color(0.55, 0.45, 0.32, WOOD * 0.1)
+	var bh := 0.48
+	var t := 0.065
 	for st in [[-1.7, 0.72, 0.0], [-0.9, 0.95, 0.0], [0.0, 1.0, 0.0], [0.9, 0.86, 0.02], [1.6, 0.5, 0.08], [2.05, 0.1, 0.2]]:
 		var z: float = st[0]
 		var s: float = st[1]
 		var lift: float = st[2]
 		var bw := 0.68 * s
-		var bh := 0.5
-		var t := 0.05
 		var pts := PackedVector3Array([
 			Vector3(-bw, bh, z), Vector3(-bw * 0.8, bh * 0.3 + lift, z), Vector3(0, lift, z),
 			Vector3(bw * 0.8, bh * 0.3 + lift, z), Vector3(bw, bh, z),
@@ -994,9 +1003,21 @@ func _build_pier() -> void:
 		])
 		rings.append(pts)
 		cols.append([outer_c, outer_c, outer_c, outer_c, outer_c, inner_c, inner_c, inner_c, inner_c, inner_c])
-	bk.loft(rings, cols, true, true)
-	bk.box_at(Vector3(0, 0.3, -0.6), Vector3(1.25, 0.04, 0.24), inner_c.lightened(0.1))
-	bk.box_at(Vector3(0, 0.3, 0.7), Vector3(1.1, 0.04, 0.24), inner_c.lightened(0.1))
+	bk.loft(rings, cols, true, false)
+	# solid stern transom and bow stem (avoids concave centroid-fan distortion across cockpit)
+	var sbw := 0.68 * 0.72
+	_quad(bk, Vector3(-sbw, bh, -1.7), Vector3(-sbw * 0.8, bh * 0.3, -1.7), Vector3(sbw * 0.8, bh * 0.3, -1.7), Vector3(sbw, bh, -1.7), Vector3.FORWARD, outer_c)
+	_quad(bk, Vector3(-sbw * 0.8, bh * 0.3, -1.7), Vector3(0, 0.0, -1.7), Vector3(sbw * 0.8, bh * 0.3, -1.7), Vector3(0, bh * 0.3, -1.7), Vector3.FORWARD, outer_c)
+	var ibw := sbw - t
+	_quad(bk, Vector3(-ibw, bh, -1.64), Vector3(-ibw * 0.8, bh * 0.3 + t, -1.64), Vector3(ibw * 0.8, bh * 0.3 + t, -1.64), Vector3(ibw, bh, -1.64), Vector3.BACK, inner_c)
+	_quad(bk, Vector3(-ibw * 0.8, bh * 0.3 + t, -1.64), Vector3(0, t, -1.64), Vector3(ibw * 0.8, bh * 0.3 + t, -1.64), Vector3(0, bh * 0.3 + t, -1.64), Vector3.BACK, inner_c)
+	bk.box_at(Vector3(0, bh - 0.025, -1.67), Vector3(sbw * 2.0, 0.05, 0.065), inner_c)
+	bk.box_at(Vector3(0, (bh + 0.2) * 0.5, 2.02), Vector3(0.14, bh - 0.2, 0.09), outer_c)
+	# dry wooden floorboards and thwarts
+	for fx in [-0.21, 0.0, 0.21]:
+		bk.box_at(Vector3(fx, 0.075, -0.15), Vector3(0.16, 0.022, 2.5), inner_c.darkened(0.08))
+	bk.box_at(Vector3(0, 0.31, -0.6), Vector3(1.25, 0.04, 0.24), inner_c.lightened(0.1))
+	bk.box_at(Vector3(0, 0.31, 0.7), Vector3(1.1, 0.04, 0.24), inner_c.lightened(0.1))
 	k.append_kit(bk)
 	var node := MeshInstance3D.new()
 	node.name = "Pier"
@@ -1004,8 +1025,33 @@ func _build_pier() -> void:
 	add_child(node)
 	node.position = origin
 	node.rotation.y = data.cabin_yaw
-	pier_xf = node.global_transform
+	pier_xf = node.transform
 	pier_inv = pier_xf.affine_inverse()
+	var pier_boxes: Array = [
+		# Substructure blocks wading underneath and steers animals around the pier,
+		# while staying below y = -0.10 so the player walks smoothly onto the deck from shore.
+		[AABB(Vector3(-0.80, -3.0, 0.1), Vector3(1.60, 2.90, pier_len - 0.1)), "wood", _MASK_WALK],
+		[AABB(Vector3(-0.78, PIER_Y - 0.18, 0.0), Vector3(1.56, 0.18, pier_len)), "wood", _MASK_RAY],
+	]
+	for i in 5:
+		var z := 0.3 + i * 3.1
+		for sx in [-0.72, 0.72]:
+			pier_boxes.append([AABB(Vector3(sx - 0.08, -3.0, z - 0.08), Vector3(0.16, PIER_Y + 3.25, 0.16)), "wood", _MASK_RAY])
+	_extra_solids.append({
+		"xf": pier_xf,
+		"inv": pier_inv,
+		"center": pier_xf * Vector3(0.0, 0.0, pier_len * 0.5),
+		"radius": pier_len * 0.5 + 3.0,
+		"boxes": pier_boxes,
+	})
+	var boat_xf := pier_xf * bk.xf
+	_extra_solids.append({
+		"xf": boat_xf,
+		"inv": boat_xf.affine_inverse(),
+		"center": boat_xf * Vector3(0.0, 0.24, 0.175),
+		"radius": 2.6,
+		"boxes": [[AABB(Vector3(-0.68, -0.05, -1.70), Vector3(1.36, 0.54, 3.75)), "wood", _MASK_BOTH]],
+	})
 
 # ------------------------------------------------------------------ tower
 func _build_tower(base: Vector3, yaw: float) -> void:
@@ -1042,6 +1088,39 @@ func _build_tower(base: Vector3, yaw: float) -> void:
 	node.position = base
 	node.rotation.y = yaw
 	towers.append([base, yaw])
+	var txf := node.transform
+	var tower_boxes: Array = [
+		# Cross-braced stilts & ladder footprint keep walkers and animals out of the base
+		# while leaving climb-down landing (z = -2.6) and reach (3.2 m) unobstructed.
+		[AABB(Vector3(-1.35, -1.5, -1.35), Vector3(2.70, h + 1.4, 2.70)), "wood", _MASK_WALK],
+		[AABB(Vector3(-0.34, -1.0, -1.80), Vector3(0.68, h + 1.0, 0.55)), "wood", _MASK_WALK],
+		# Platform floor and four wooden rail walls (open shooting window above rails)
+		[AABB(Vector3(-1.05, h - 0.10, -1.05), Vector3(2.10, 0.10, 2.10)), "wood", _MASK_RAY],
+		[AABB(Vector3(-1.0, h + 0.20, 0.95), Vector3(2.0, 0.80, 0.06)), "wood", _MASK_RAY],
+		[AABB(Vector3(0.95, h + 0.20, -1.0), Vector3(0.06, 0.95, 2.0)), "wood", _MASK_RAY],
+		[AABB(Vector3(-1.0, h + 0.20, -1.01), Vector3(2.0, 0.95, 0.06)), "wood", _MASK_RAY],
+		[AABB(Vector3(-1.01, h + 0.20, -1.0), Vector3(0.06, 0.95, 2.0)), "wood", _MASK_RAY],
+	]
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			tower_boxes.append([AABB(Vector3(sx * 1.20 - 0.12, -1.2, sz * 1.20 - 0.12), Vector3(0.24, 3.2, 0.24)), "wood", _MASK_RAY])
+			tower_boxes.append([AABB(Vector3(sx * 1.04 - 0.11, 2.0, sz * 1.04 - 0.11), Vector3(0.22, h - 2.0, 0.22)), "wood", _MASK_RAY])
+			tower_boxes.append([AABB(Vector3(sx * 0.95 - 0.055, h, sz * 0.95 - 0.055), Vector3(0.11, 2.1, 0.11)), "wood", _MASK_RAY])
+	_extra_solids.append({
+		"xf": txf,
+		"inv": txf.affine_inverse(),
+		"center": txf * Vector3(0.0, h * 0.5 + 1.0, 0.0),
+		"radius": 5.6,
+		"boxes": tower_boxes,
+	})
+	var rxf := txf * Transform3D(Basis.from_euler(Vector3(0.12, 0, 0)), Vector3(0, h + 2.2, 0.1))
+	_extra_solids.append({
+		"xf": rxf,
+		"inv": rxf.affine_inverse(),
+		"center": rxf.origin,
+		"radius": 2.2,
+		"boxes": [[AABB(Vector3(-1.35, -0.04, -1.35), Vector3(2.7, 0.08, 2.7)), "rock", _MASK_RAY]],
+	})
 
 # ---------------------------------------------------------------- queries
 ## Walkable surface above the terrain (deck, steps, pier), or `base_h`.
@@ -1058,14 +1137,12 @@ func surface_height(x: float, z: float, base_h: float, feet_y: float) -> float:
 			return maxf(base_h, data.cabin_pos.y + float(f[1]))
 	return base_h
 
-## Keep a circle of `radius` (feet at pos.y) out of the cabin, its railings and
-## outbuildings. Returns the corrected position.
-func push_out(pos: Vector3, radius: float) -> Vector3:
-	var l := cabin_inv * pos
-	if l.x * l.x + l.z * l.z > 196.0:
-		return pos
+static func _push_out_boxes(pos: Vector3, radius: float, xf: Transform3D, inv: Transform3D, boxes: Array, mask: int) -> Vector3:
+	var l := inv * pos
 	var moved := false
-	for s in solids:
+	for s in boxes:
+		if mask != 0 and (int(s[2]) & mask) == 0:
+			continue
 		var b: AABB = s[0]
 		if l.y + 1.7 < b.position.y or l.y > b.end.y - 0.05:
 			continue
@@ -1098,16 +1175,15 @@ func push_out(pos: Vector3, radius: float) -> Vector3:
 		moved = true
 	if not moved:
 		return pos
-	var w := _xf * l
+	var w := xf * l
 	return Vector3(w.x, pos.y, w.z)
 
-## Steering push away from the cabin and its outbuildings, for animals (world x, z).
-func avoid_vector(pos: Vector3, reach: float) -> Vector2:
-	var l := cabin_inv * pos
-	if l.x * l.x + l.z * l.z > 400.0:
-		return Vector2.ZERO
+static func _avoid_boxes(pos: Vector3, reach: float, xf: Transform3D, inv: Transform3D, boxes: Array, mask: int) -> Vector2:
+	var l := inv * pos
 	var push := Vector2.ZERO
-	for s in solids:
+	for s in boxes:
+		if mask != 0 and (int(s[2]) & mask) == 0:
+			continue
 		var b: AABB = s[0]
 		var cx := clampf(l.x, b.position.x, b.end.x)
 		var cz := clampf(l.z, b.position.z, b.end.z)
@@ -1118,11 +1194,48 @@ func avoid_vector(pos: Vector3, reach: float) -> Vector2:
 		if dist < 0.001:
 			var ctr := b.get_center()
 			dv = Vector2(l.x - ctr.x, l.z - ctr.z)
-		push += dv.normalized() * (1.0 - dist / reach)
+		if dv.length_squared() > 1e-8:
+			push += dv.normalized() * (1.0 - dist / reach)
 	if push == Vector2.ZERO:
 		return push
-	var w := _xf.basis * Vector3(push.x, 0, push.y)
+	var w := xf.basis * Vector3(push.x, 0, push.y)
 	return Vector2(w.x, w.z)
+
+static func _seg_near(from: Vector3, seg: Vector3, seg_len2: float, center: Vector3, r: float) -> bool:
+	var t := clampf((center - from).dot(seg) / maxf(seg_len2, 1e-8), 0.0, 1.0)
+	return (from + seg * t).distance_squared_to(center) <= r * r
+
+## Keep a circle of `radius` (feet at pos.y) out of the cabin, its railings,
+## outbuildings, pier substructure, rowing boat, and hunting towers.
+func push_out(pos: Vector3, radius: float) -> Vector3:
+	var l := cabin_inv * pos
+	if l.x * l.x + l.z * l.z <= 196.0:
+		pos = _push_out_boxes(pos, radius, _xf, cabin_inv, solids, 0)
+	for g in _extra_solids:
+		var c: Vector3 = g["center"]
+		var dx := pos.x - c.x
+		var dz := pos.z - c.z
+		var lim := float(g["radius"]) + radius
+		if dx * dx + dz * dz > lim * lim:
+			continue
+		pos = _push_out_boxes(pos, radius, g["xf"], g["inv"], g["boxes"], _MASK_WALK)
+	return pos
+
+## Steering push away from the cabin, outbuildings, pier, boat and towers, for animals (world x, z).
+func avoid_vector(pos: Vector3, reach: float) -> Vector2:
+	var total := Vector2.ZERO
+	var l := cabin_inv * pos
+	if l.x * l.x + l.z * l.z <= 400.0:
+		total += _avoid_boxes(pos, reach, _xf, cabin_inv, solids, 0)
+	for g in _extra_solids:
+		var c: Vector3 = g["center"]
+		var dx := pos.x - c.x
+		var dz := pos.z - c.z
+		var lim := float(g["radius"]) + reach
+		if dx * dx + dz * dz > lim * lim:
+			continue
+		total += _avoid_boxes(pos, reach, g["xf"], g["inv"], g["boxes"], _MASK_WALK)
+	return total
 
 ## True where no ground cover should grow: under the cabin, deck and outbuildings, on the pier.
 func covers(x: float, z: float) -> bool:
@@ -1138,30 +1251,54 @@ func covers(x: float, z: float) -> bool:
 			return true
 	return false
 
-## Segment vs the cabin and its outbuildings. Returns {pos, normal, kind} or {}.
+## Segment vs the cabin, outbuildings, pier, boat and hunting towers. Returns {pos, normal, kind} or {}.
 func ray(from: Vector3, to: Vector3) -> Dictionary:
-	if from.distance_squared_to(data.cabin_pos) > 250000.0 and to.distance_squared_to(data.cabin_pos) > 250000.0:
+	var seg := to - from
+	var seg_len2 := seg.length_squared()
+	if seg_len2 < 1e-8:
 		return {}
-	var a := cabin_inv * from
-	var b := cabin_inv * to
 	var best := INF
 	var hit := Vector3.ZERO
 	var kind := ""
-	for s in solids:
-		var box: AABB = s[0]
-		var h = box.intersects_segment(a, b)
-		if h == null:
+	if _seg_near(from, seg, seg_len2, data.cabin_pos, 20.0):
+		var a := cabin_inv * from
+		var b := cabin_inv * to
+		for s in solids:
+			var box: AABB = s[0]
+			var h = box.intersects_segment(a, b)
+			if h == null:
+				continue
+			var wh := _xf * (h as Vector3)
+			var dd := from.distance_squared_to(wh)
+			if dd < best:
+				best = dd
+				hit = wh
+				kind = s[1]
+				if kind == "house":
+					kind = "rock" if (h as Vector3).y < FLOOR_H - 0.07 else "wood"
+	for g in _extra_solids:
+		if not _seg_near(from, seg, seg_len2, g["center"], float(g["radius"])):
 			continue
-		var dd := a.distance_squared_to(h)
-		if dd < best:
-			best = dd
-			hit = h
-			kind = s[1]
+		var xf: Transform3D = g["xf"]
+		var inv: Transform3D = g["inv"]
+		var a := inv * from
+		var b := inv * to
+		for s in g["boxes"]:
+			if (int(s[2]) & _MASK_RAY) == 0:
+				continue
+			var box: AABB = s[0]
+			var h = box.intersects_segment(a, b)
+			if h == null:
+				continue
+			var wh := xf * (h as Vector3)
+			var dd := from.distance_squared_to(wh)
+			if dd < best:
+				best = dd
+				hit = wh
+				kind = s[1]
 	if kind == "":
 		return {}
-	if kind == "house":
-		kind = "rock" if hit.y < FLOOR_H - 0.07 else "wood"
-	return {"pos": _xf * hit, "normal": (from - to).normalized(), "kind": kind}
+	return {"pos": hit, "normal": -seg / sqrt(seg_len2), "kind": kind}
 
 ## Where the menu camera stands at time `t` (seconds) and what it looks at: on the
 ## slope in front of the cabin with the morning sun behind it, the cabin in the
@@ -1170,6 +1307,7 @@ func menu_view(t: float) -> Array:
 	var x := 10.0 + sin(t * 0.045) * 1.2
 	var z := 13.0 + sin(t * 0.033) * 0.5
 	var eye := _xf * Vector3(x, _ground(x, z) + 2.6 + sin(t * 0.06) * 0.15, z)
+	eye.y = maxf(eye.y, 1.8)
 	var target := _xf * Vector3(-5.9, 1.7, 0.9)
 	return [eye, target]
 

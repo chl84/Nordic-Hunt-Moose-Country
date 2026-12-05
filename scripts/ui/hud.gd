@@ -26,6 +26,7 @@ var _zoom: Label
 var _map: Control
 var _map_tex: TextureRect
 var _map_markers: Control
+var _map_title: Label
 var _msg_t := 0.0
 var _banner_t := 0.0
 var _hit_t := 0.0
@@ -151,7 +152,8 @@ func _build_map() -> void:
 	var v := UiKit.vbox(10)
 	_map.add_child(v)
 	var head := UiKit.hbox()
-	head.add_child(UiKit.label("MOOSE COUNTRY", 22, UiKit.TEXT, true))
+	_map_title = UiKit.label("MOOSE COUNTRY", 22, UiKit.TEXT, true)
+	head.add_child(_map_title)
 	head.add_child(UiKit.expander())
 	head.add_child(UiKit.label("N ↑", 18, UiKit.DIM))
 	v.add_child(head)
@@ -164,11 +166,14 @@ func _build_map() -> void:
 	_map_markers = Control.new()
 	_map_markers.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_map_markers.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_map_markers.clip_contents = true
 	_map_markers.draw.connect(_draw_map_markers)
 	_map_tex.add_child(_map_markers)
 
 func set_map_image(img: Image) -> void:
 	_map_tex.texture = ImageTexture.create_from_image(img)
+	if G.terrain:
+		_map_title.text = TerrainData.valley_name(G.terrain.seed_v).to_upper()
 
 func _map_pt(world: Vector3) -> Vector2:
 	var s := _map_tex.size
@@ -473,9 +478,14 @@ func _draw_hud() -> void:
 			cv.draw_line(c + n * r0, c + n * r1, col, 3.0)
 	# ---- hold-over labels in the scope
 	if scoped and w.ads > 0.9:
+		var cr := cos(w.scope_roll)
+		var sr := sin(w.scope_roll)
 		for h in _holds_px:
-			var y: float = c.y + float(h[0]) * size.y + w.scope_shift.y * size.y
-			cv.draw_string(f, Vector2(c.x + 0.03 * size.y, y + 5), str(h[1]), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(0, 0, 0, 0.8))
+			var xr := 0.03
+			var yr := float(h[0])
+			var px := (xr * cr + yr * sr + w.scope_shift.x) * size.y
+			var py := (-xr * sr + yr * cr + w.scope_shift.y) * size.y
+			cv.draw_string(f, Vector2(c.x + px, c.y + py + 5.0), str(h[1]), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(0, 0, 0, 0.8))
 	# ---- breath meter
 	if (w.ads > 0.8 or pl.binoc_k > 0.8) and (pl.breath < 0.995 or pl.holding_breath):
 		var bw := 150.0

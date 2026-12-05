@@ -30,12 +30,12 @@ vec3 atmo_sky(vec3 dir) {
 //   ALBEDO *= atmo_keep(a);   EMISSION = atmo_emit(haze, extra);
 // (square and square root stand in for the sRGB curve: close enough, and far cheaper per pixel)
 float atmo_keep(float a) {
-	return sqrt(1.0 - a);
+	return sqrt(max(1.0 - a, 0.0));
 }
 
 // `extra_lin` is any light the surface gives off itself, in linear units.
 vec3 atmo_emit(vec4 haze, vec3 extra_lin) {
-	return sqrt(extra_lin * (1.0 - haze.a) + haze.rgb * haze.rgb * haze.a);
+	return sqrt(max(extra_lin * max(1.0 - haze.a, 0.0) + haze.rgb * haze.rgb * haze.a, vec3(0.0)));
 }
 
 // rgb = the colour distance fades to, a = how much of it. The haze thins with
@@ -44,9 +44,10 @@ vec4 atmo_fogging(vec3 wpos, vec3 cam) {
 	vec3 v = wpos - cam;
 	float dist = length(v);
 	vec3 dir = v / max(dist, 0.001);
-	float k = clamp(v.y / atmo_fog.y, -3.0, 30.0);
+	float sy = max(atmo_fog.y, 1.0);
+	float k = clamp(v.y / sy, -3.0, 30.0);
 	float avg = abs(k) < 0.01 ? 1.0 : (1.0 - exp(-k)) / k;
-	avg *= exp(-max(cam.y, 0.0) / atmo_fog.y);
+	avg *= exp(-max(cam.y, 0.0) / sy);
 	float amount = 1.0 - exp(-atmo_fog.x * dist * avg);
 	return vec4(atmo_sky(dir), amount);
 }
@@ -87,7 +88,9 @@ void atmo_light(vec3 N, vec3 L, vec3 V, vec3 radiance, float rough, float metal,
 	float NdotL = dot(N, L);
 	float cNdotL = max(NdotL, 0.0);
 	float cNdotV = max(dot(N, V), 1e-4);
-	vec3 H = normalize(V + L);
+	vec3 h_sum = V + L;
+	float h_len = length(h_sum);
+	vec3 H = h_len > 1e-5 ? h_sum / h_len : N;
 	float cLdotH = clamp(dot(L, H), 0.0, 1.0);
 	if (metal < 1.0) {
 		float d;
@@ -105,12 +108,12 @@ void atmo_light(vec3 N, vec3 L, vec3 V, vec3 radiance, float rough, float metal,
 		float cNdotH = clamp(dot(N, H), 0.0, 1.0);
 		float a = rough * rough;
 		float am = cNdotH * a;
-		float k = a / (1.0 - cNdotH * cNdotH + am * am);
+		float k = a / max(1.0 - cNdotH * cNdotH + am * am, 1e-6);
 		float D = k * k * (1.0 / PI);
-		float G = 0.5 / mix(2.0 * cNdotL * cNdotV, cNdotL + cNdotV, a);
+		float G = 0.5 / max(mix(2.0 * cNdotL * cNdotV, cNdotL + cNdotV, a), 1e-5);
 		vec3 f0 = mix(vec3(0.16 * spec * spec), albedo, metal);
 		float f90 = clamp(dot(f0, vec3(50.0 * 0.33)), metal, 1.0);
 		vec3 F = f0 + (f90 - f0) * atmo_schlick(cLdotH);
-		sl += cNdotL * D * F * G * radiance * spec_amount;
+		sl += min(cNdotL * D * G, 4096.0) * F * radiance * spec_amount;
 	}
 }

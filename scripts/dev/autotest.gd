@@ -13,7 +13,8 @@ func _ready() -> void:
 	cam.far = 4000.0
 	add_child(cam)
 	await call("_test_" + G.test_mode)
-	get_tree().quit()
+	if is_inside_tree():          # (a test that reloads the scene leaves this copy behind)
+		get_tree().quit()
 
 func _shot(shot_name: String) -> void:
 	await RenderingServer.frame_post_draw
@@ -23,6 +24,8 @@ func _shot(shot_name: String) -> void:
 
 func _wait(frames: int) -> void:
 	for i in frames:
+		if not is_inside_tree():
+			return
 		await get_tree().process_frame
 
 func _secs(t: float) -> void:
@@ -1274,6 +1277,9 @@ func _test_play() -> void:
 			p.y = G.terrain.height(p.x, p.z)
 			if p.y < 0.5 or Vector2(p.x, p.z).length() > 400.0:
 				continue
+			# as a hunter would: not upwind of it, or it smells him and is gone
+			if G.wind and G.wind.scent(p + Vector3(0, 1.2, 0), cand.head_pos()) > 0.02:
+				continue
 			var eye_at := p + Vector3(0, eye_h, 0)
 			var aim_at: Vector3 = cand.centre() + Vector3(0, 0.15, 0)
 			if G.terrain.line_clear(eye_at, aim_at) and G.flora.ray(eye_at, aim_at).is_empty() and G.flora.avoid_vector(p, 2.0).length() < 0.05:
@@ -1454,6 +1460,25 @@ func _test_perf() -> void:
 ## Portraits of the elkhound, posed by hand: standing, sitting, barking, trotting,
 ## galloping, and from hunting distance (no HUD).
 func _test_dogshow() -> void:
+	# the mesh itself: no stretched triangles, every vertex fully weighted
+	var ma := DogModel.mesh().surface_get_arrays(0)
+	var mv: PackedVector3Array = ma[Mesh.ARRAY_VERTEX]
+	var mi: PackedInt32Array = ma[Mesh.ARRAY_INDEX]
+	var mw: PackedFloat32Array = ma[Mesh.ARRAY_WEIGHTS]
+	var long_e := 0
+	for t in range(0, mi.size(), 3):
+		for e in 3:
+			var p: Vector3 = mv[mi[t + e]]
+			var q: Vector3 = mv[mi[t + (e + 1) % 3]]
+			if p.distance_to(q) > 0.12:
+				long_e += 1
+				if long_e < 8:
+					print("[dogshow] long edge %.3f %s -> %s" % [p.distance_to(q), p, q])
+	var bad_w := 0
+	for i in mv.size():
+		if absf(mw[i * 4] + mw[i * 4 + 1] + mw[i * 4 + 2] + mw[i * 4 + 3] - 1.0) > 0.01:
+			bad_w += 1
+	print("[dogshow] mesh: %d verts, %d tris, %d long edges, %d bad weights" % [mv.size(), mi.size() / 3, long_e, bad_w])
 	main.start_hunt()
 	var pl: Player = G.player
 	main.hunt["time_left"] = main.hunt["duration"] * 0.55
@@ -1469,6 +1494,10 @@ func _test_dogshow() -> void:
 	var dog: Dog = G.dog
 	dog.active = false        # posed by hand: nothing moves it
 	dog.visible = true
+	# (no grass blades across the close portraits; the far and at-bay views keep them)
+	var grass: ShaderMaterial = G.flora.grass_mat
+	var fade_s: float = grass.get_shader_parameter("fade_start")
+	var fade_e: float = grass.get_shader_parameter("fade_end")
 	dog.position = spot
 	dog.heading = PI * 0.5    # nose towards -X
 	var c := spot + Vector3(0, 0.38, 0)
@@ -1493,13 +1522,37 @@ func _test_dogshow() -> void:
 		for i in 90:
 			dog._jaw = s[3]
 			dog._animate(1.0 / 60.0)
+		if s[0] == "gallop":
+			# (the stretch: a foreleg reaching out, the hind legs driving back, all four clear)
+			dog._phase = float(G.args.get("gphase", "0.65"))
+			dog._animate(0.0001)
+			if G.args.has("gallops"):
+				# dev: the gallop at a range of moments, to pick the clearest
+				for gp in [0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95]:
+					dog._phase = gp
+					dog._animate(0.0001)
+					var gc: Vector3 = c + (s[6] as Vector3)
+					_look(gc, c + Vector3(-0.05, -0.02, 0))
+					cam.fov = 50.0
+					await _wait(3)
+					await _shot("dog_gallop_%02d" % int(gp * 100))
+				dog._phase = float(G.args.get("gphase", "0.65"))
+				dog._animate(0.0001)
 		var cp: Vector3 = c + (s[6] as Vector3)
 		cp.y = maxf(cp.y, d.height(cp.x, cp.z) + 0.25)
+		var close: bool = s[0] != "far"
+		grass.set_shader_parameter("fade_start", 0.0 if close else fade_s)
+		grass.set_shader_parameter("fade_end", 0.001 if close else fade_e)
+		# (and the ferns, shrubs and reeds of the ground cover)
+		for key in G.flora._cover:
+			for n in G.flora._cover[key]:
+				(n as Node3D).visible = not close
 		_look(cp, c + Vector3(-0.05, -0.02 if s[0] != "head" else 0.25, 0))
 		cam.fov = 50.0 if s[0] != "far" else 40.0
 		await _wait(3)
 		await _shot("dog_" + s[0])
-	# a bull at bay: the dog loose and circling it, barking
+	# a bull at bay: the dog loose and circling it, barking (the ground cover stays hidden:
+	# a dog half its height in the grass shows nothing of itself)
 	var bull: Moose = null
 	for m in G.herd.moose:
 		if m.kind == "bull":
@@ -1519,17 +1572,31 @@ func _test_dogshow() -> void:
 	dog._bay_ang = dog._angle_from(bull.global_position)
 	for k in 3:
 		await _secs(1.6)
-		# from behind the dog, low, the bull beyond it
+		# (catch it standing its ground and facing the bull, not shifting round)
+		for w in 40:
+			var tb := bull.global_position - dog.global_position
+			if dog.speed < 0.05 and dog.forward().dot(Vector3(tb.x, 0, tb.z).normalized()) > 0.9:
+				break
+			await _secs(0.1)
+		# from the side and a little behind the dog: its profile facing the bull beyond
 		var back := (dog.global_position - bull.global_position)
 		back.y = 0.0
 		back = back.normalized()
-		var cp2 := dog.global_position + back * 3.6 + back.cross(Vector3.UP) * 1.4
-		cp2.y = d.height(cp2.x, cp2.z) + 0.95
-		_look(cp2, bull.global_position + Vector3(0, 1.1, 0))
-		cam.fov = 40.0
+		var cp2 := dog.global_position + back * 1.6 + back.cross(Vector3.UP) * 3.4
+		cp2.y = d.height(cp2.x, cp2.z) + 0.85
+		_look(cp2, dog.global_position.lerp(bull.global_position, 0.12) + Vector3(0, 0.65, 0))
+		cam.fov = 46.0
+		for key in G.flora._cover:
+			for n in G.flora._cover[key]:
+				(n as Node3D).visible = false
 		await _wait(2)
 		await _shot("dog_bayshow_%d" % k)
 	cam.fov = 75.0
+	grass.set_shader_parameter("fade_start", fade_s)
+	grass.set_shader_parameter("fade_end", fade_e)
+	for key in G.flora._cover:
+		for n in G.flora._cover[key]:
+			(n as Node3D).visible = true
 
 ## The dog in a real hunt (needs --allgear; the wind is fixed with --wind=<from>,<m/s>):
 ## let loose it should find the moose upwind, bay or follow it, show on the compass and
@@ -1762,6 +1829,8 @@ func _test_weather() -> void:
 				continue
 			# (fog is at its thickest in the early morning)
 			var t: float = 0.12 if k == "fog" else float(v[1])
+			if G.args.has("wtime"):      # (--wtime=<0..1> puts every view at that hour)
+				t = float(G.args["wtime"])
 			G.sky.set_time(t, true)
 			G.weather.set_kind(k)
 			G.sky.set_time(t, true)
@@ -1780,6 +1849,8 @@ func _test_weather() -> void:
 		for k in kinds:
 			G.weather.set_kind(k)
 			main.hunt["time_left"] = main.hunt["duration"] * (0.88 if k == "fog" else 0.6)
+			if G.args.has("wtime"):
+				main.hunt["time_left"] = main.hunt["duration"] * (1.0 - float(G.args["wtime"]))
 			if only.has("fp"):
 				pl.global_position = sp
 				pl.vel = Vector3.ZERO
@@ -1788,6 +1859,12 @@ func _test_weather() -> void:
 				pl.cam.make_current()
 				await _wait(50)
 				await _shot("w_%s_fp" % k)
+				if G.args.has("fpspin"):     # (and all the way round, every 45 degrees)
+					for i in 8:
+						var a := TAU * i / 8.0
+						_aim_player_at(sp + Vector3(sin(a), 0.0, cos(a)) * 60.0 + Vector3(0, 1.0, 0))
+						await _wait(30)
+						await _shot("w_%s_fp_%d" % [k, i * 45])
 			if only.has("trail"):
 				# hoof prints in the open: look down on a stretch of trail from 3 m
 				var best := Vector3.ZERO
@@ -1806,3 +1883,99 @@ func _test_weather() -> void:
 				await _wait(30)
 				await _shot("w_%s_trail" % k)
 				main.hud.visible = true
+
+# ----------------------------------------------------------------- valley
+## A valley grown from --seed=N: is it playable (cabin, spawn and towers on dry land
+## inside the valley, lakes apart, moose placed), and what does it look like - the map,
+## the menu's view of the cabin, the hunter's first view and the valley from above.
+func _test_valley() -> void:
+	var d: TerrainData = G.terrain
+	var name := TerrainData.valley_name(d.seed_v)
+	print("[valley] %d  %s  lakes %d" % [d.seed_v, name, d.lakes.size()])
+	var bad := [0]          # (an array: a lambda gets its own copy of a plain int)
+	for i in d.lakes.size():
+		var L: Array = d.lakes[i]
+		print("[valley]   lake %d at (%.0f, %.0f) %.0f x %.0f m, %.1f m deep" % [i, L[0], L[1], L[2] * 2.0, L[3] * 2.0, L[4]])
+		for j in range(i + 1, d.lakes.size()):
+			var M: Array = d.lakes[j]
+			if Vector2(L[0], L[1]).distance_to(Vector2(M[0], M[1])) < maxf(L[2], L[3]) + maxf(M[2], M[3]):
+				print("[valley]   FAIL lakes %d and %d overlap" % [i, j])
+				bad[0] += 1
+	var dry := func(label: String, p: Vector3) -> void:
+		var h: float = d.height(p.x, p.z)
+		var r := Vector2(p.x, p.z).length()
+		var ok: bool = h > 0.4 and r < TerrainData.PLAY_RADIUS - 3.0
+		print("[valley]   %-9s (%.0f, %.0f) h %.1f r %.0f slope %.2f %s" % [label, p.x, p.z, h, r, d.slope(p.x, p.z), "ok" if ok else "FAIL"])
+		if not ok:
+			bad[0] += 1
+	dry.call("cabin", d.cabin_pos)
+	dry.call("spawn", d.spawn_pos)
+	for i in d.tower_sites.size():
+		dry.call("tower %d" % i, d.tower_sites[i][0])
+		var tp: Vector3 = d.tower_sites[i][0]
+		var near := tp.distance_to(d.cabin_pos)
+		for j in d.tower_sites.size():
+			if j != i:
+				near = minf(near, tp.distance_to(d.tower_sites[j][0]))
+		if near < 80.0:
+			print("[valley]   FAIL tower %d only %.0f m from another site" % [i, near])
+			bad[0] += 1
+	var fallback := 0
+	for m in G.herd.moose:
+		if Vector2(m.position.x, m.position.z).distance_to(Vector2(120, -160)) < 1.0:
+			fallback += 1
+	print("[valley]   moose %d placed, %d at the fallback spot" % [G.herd.moose.size(), fallback])
+	print("[valley] %s" % ("PLAYABLE" if bad[0] == 0 and fallback == 0 else "PROBLEMS: %d" % (bad[0] + fallback)))
+	if G.out_dir != "":
+		G.world.make_map_image(600).save_png("%s/v_map.png" % G.out_dir)
+	# the menu: the cabin seen from the slope in front of it
+	main.menus.show_screen("")
+	await _wait(40)
+	await _shot("v_menu")
+	var sp := d.spawn_pos
+	var fwd := Vector3(sin(d.spawn_yaw), 0, cos(d.spawn_yaw))
+	G.sky.set_time(0.3, true)
+	_look(sp + Vector3(0, 1.7, 0), sp + fwd * 60.0 + Vector3(0, 3.0, 0))
+	await _wait(40)
+	await _shot("v_spawn")
+	_look(Vector3(-230, 260, 330), Vector3(0, 0, 0))
+	cam.fov = 60.0
+	await _wait(40)
+	await _shot("v_above")
+	cam.fov = 75.0
+
+## Travelling to another valley the way the player does (the Valley screen, then the
+## whole game reloads). The test runs again after the reload and carries on in the new
+## valley: the main menu's line, the Valley screen, then a hunt with the dog.
+func _test_travel() -> void:
+	var target := int(G.args.get("to", "4242"))
+	await _wait(30)
+	if G.terrain.seed_v != target:
+		main.menus.show_screen("valley")
+		await _wait(8)
+		await _shot("t_valley_before")
+		print("[travel] in %s (%d), going to %s (%d)" % [TerrainData.valley_name(G.terrain.seed_v), G.terrain.seed_v, TerrainData.valley_name(target), target])
+		main.menus._go_valley(target)
+		await _wait(600)          # (never reached: the scene reloads)
+		return
+	print("[travel] arrived: %s (%d), save says %d, visited %s" % [TerrainData.valley_name(G.terrain.seed_v), G.terrain.seed_v, SaveGame.valley, SaveGame.visited])
+	main.menus.show_screen("main")
+	await _wait(10)
+	await _shot("t_main")
+	main.menus.show_screen("valley")
+	await _wait(8)
+	await _shot("t_valley_after")
+	main.start_hunt()
+	await _secs(2.0)
+	main.hud.toggle_map()
+	await _wait(6)
+	await _shot("t_map")
+	main.hud.toggle_map()
+	var dog: Dog = G.dog
+	print("[travel] hunt started: spawn %s, %d moose, dog %s (route grid for %d)" % [G.terrain.spawn_pos, G.herd.alive_count(), dog.status() if dog.active else "-", Dog._nav_seed])
+	await _tap("dog")
+	Engine.time_scale = 3.0
+	await _secs(30.0 / 3.0)
+	Engine.time_scale = 1.0
+	print("[travel] dog after 30 s: %s, %.0f m out" % [dog.status(), dog.global_position.distance_to(G.player.global_position)])
+	await _shot("t_hunt")

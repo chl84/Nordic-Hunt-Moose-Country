@@ -81,7 +81,7 @@ void fragment() {
 #ifdef FAR_RING
 	float side = 0.0;     // the far mountains: their own side-on gullies and blotches carry the faces
 #else
-	float side = smoothstep(0.8, 0.5, nw.y);            // from about 40 degrees, all side-on past 60
+	float side = 1.0 - smoothstep(0.5, 0.8, nw.y);            // from about 40 degrees, all side-on past 60
 #endif
 	float face_z = smoothstep(0.35, 0.65, abs(nw.z) / (abs(nw.x) + abs(nw.z) + 0.001));
 	vec3 nA = box(noise_tex, wpos, wdx, wdy, 0.011, vec2(0.0), side, face_z);
@@ -184,7 +184,7 @@ void fragment() {
 	// shoreline and lake bed
 	float shore = 1.0 - smoothstep(0.05, 0.8, h + (nB.r - 0.5) * 0.5);
 	col = mix(col, mix(vec3(0.35, 0.31, 0.23), vec3(0.24, 0.22, 0.18), nC.b), shore);
-	col = mix(col, vec3(0.09, 0.10, 0.07), smoothstep(-0.2, -2.5, h));
+	col = mix(col, vec3(0.09, 0.10, 0.07), 1.0 - smoothstep(-2.5, -0.2, h));
 	// first snow on the peaks
 	// (it lingers lower down the gullies and on the ledges, so the snowline breaks into tongues)
 	// (a snowy day brings the snowline down the mountainsides)

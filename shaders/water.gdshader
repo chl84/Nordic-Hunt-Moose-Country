@@ -70,7 +70,7 @@ vec4 shore(vec3 p, vec3 r, float rough) {
 	float top = (2.0 + 11.0 * smoothstep(0.35, 0.8, f)) * (0.6 + 0.8 * rag);
 	float y = hit * tan_r;                              // where the ray passes over the forest's edge
 	float soft = 0.5 + hit * (0.004 + rough * 0.012);
-	float cover = smoothstep(top + soft, top - soft, y);
+	float cover = 1.0 - smoothstep(top - soft, top + soft, y);
 	// what grows there: gold birch, dark spruce and pine
 	vec3 lit = textureLod(litter_tex, ((q + 512.0) * 0.5 + 0.5) / 513.0, 0.0).rgb;
 	float birch = smoothstep(0.1, 0.7, lit.g / (lit.g + lit.b + 0.08));
@@ -78,7 +78,7 @@ vec4 shore(vec3 p, vec3 r, float rough) {
 	vec3 col = mix(vec3(0.04, 0.065, 0.048), vec3(0.42, 0.31, 0.08), birch) * light;
 	col *= 0.75 + 0.5 * rag;
 	// the strip of yellowed grass and bog along the shore, under the trees
-	col = mix(col, vec3(0.30, 0.25, 0.11) * light, smoothstep(1.3, 0.5, y));
+	col = mix(col, vec3(0.30, 0.25, 0.11) * light, 1.0 - smoothstep(0.5, 1.3, y));
 	// haze over the water between here and there
 	float hz = 1.0 - exp(-atmo_fog.x * hit);
 	col = mix(col, atmo_sky(vec3(r.x, 0.03, r.z)), hz);
@@ -97,7 +97,7 @@ vec3 mirror(vec3 p, vec3 r, float rough) {
 	slope_c = mix(slope_c, vec3(0.62, 0.66, 0.72) * (0.4 + 0.6 * atmo_sun_col), snow);
 	float far_haze = 1.0 - exp(-atmo_fog.x * 900.0 * mix(1.0, 0.45, clamp(r.y / 0.3, 0.0, 1.0)));
 	slope_c = mix(slope_c, atmo_sky(vec3(r.x, 0.03, r.z)), far_haze);
-	vec3 col = mix(sky, slope_c, smoothstep(land + 0.012 + rough * 0.03, land - 0.012, r.y));
+	vec3 col = mix(sky, slope_c, 1.0 - smoothstep(land - 0.012, land + 0.012 + rough * 0.03, r.y));
 	// the trees along the far shore
 	if (shore_trees) {
 		vec4 sh = shore(p, r, rough);

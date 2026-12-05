@@ -37,6 +37,7 @@ func winded_by(m: Moose) -> void:
 func clear() -> void:
 	_winded_t = 0.0
 	_winded_told = false
+	_next_id = 1
 	for m in moose:
 		m.queue_free()
 	moose.clear()
@@ -51,15 +52,22 @@ func populate(seed_v := 0) -> void:
 	for kind in POPULATION:
 		for i in int(POPULATION[kind]):
 			var p := _find_spot(avoid, 150.0)
-			spawn(kind, p, true)
-	# cows like company: nudge some next to bulls
+			spawn(kind, p, false)
+	# cows like company: nudge some next to bulls before laying back-trails
 	for m in moose:
 		if m.kind == "cow" and _rng.randf() < 0.5:
 			var buddy: Moose = moose[_rng.randi() % moose.size()]
 			if buddy != m:
 				var q := buddy.position + Vector3(_rng.randf_range(-22, 22), 0, _rng.randf_range(-22, 22))
-				if G.terrain.height(q.x, q.z) > 0.8:
+				if G.terrain.height(q.x, q.z) > 0.8 and G.terrain.slope(q.x, q.z) < 0.25:
+					if G.flora:
+						q = G.flora.push_out(q, 1.2)
+					if G.world and G.world.structures:
+						q = G.world.structures.push_out(q, 1.2)
 					m.position = Vector3(q.x, G.terrain.height(q.x, q.z), q.z)
+	if G.tracks:
+		for m in moose:
+			_lay_back_trail(m)
 	_respawn_t = 10.0
 
 func _find_spot(avoid: Vector3, min_dist: float) -> Vector3:
@@ -84,7 +92,15 @@ func _find_spot(avoid: Vector3, min_dist: float) -> Vector3:
 			continue
 		p.y = h
 		return p
-	return Vector3(120, t.height(120, -160), -160)
+	# deterministic dry-land fallback valid for any procedural valley seed
+	for r in [200.0, 280.0, 140.0, 340.0]:
+		for k in 24:
+			var ang := TAU * float(k) / 24.0
+			var q := Vector3(cos(ang) * r, 0.0, sin(ang) * r)
+			var h := t.height(q.x, q.z)
+			if h >= 0.8 and h <= 110.0 and t.slope(q.x, q.z) <= 0.3:
+				return Vector3(q.x, h, q.z)
+	return Vector3(avoid.x, t.height(avoid.x, avoid.z), avoid.z)
 
 func spawn(kind: String, pos: Vector3, back_trail: bool) -> Moose:
 	var m := Moose.new()

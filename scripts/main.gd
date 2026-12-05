@@ -43,7 +43,7 @@ func _ready() -> void:
 	world.process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_child(world)
 	world.progress.connect(menus.set_progress)
-	await world.build(int(G.args.get("seed", "1905")))
+	await world.build(int(G.args.get("seed", str(SaveGame.valley))))
 
 	wind = _add(Wind.new(), "Wind")
 	weather = _add(Weather.new(), "Weather")
@@ -102,8 +102,11 @@ func _add(node: Node, node_name: String) -> Node:
 func to_menu() -> void:
 	mode = Mode.MENU
 	get_tree().paused = false
+	_slow_until = 0
 	Engine.time_scale = 1.0
 	AudioServer.playback_speed_scale = 1.0
+	Sfx.clear_pending()
+	ballistics.clear()
 	player.active = false
 	player.visible = false
 	herd.active = false
@@ -121,8 +124,11 @@ func to_menu() -> void:
 
 func start_hunt() -> void:
 	get_tree().paused = false
+	_slow_until = 0
 	Engine.time_scale = 1.0
 	AudioServer.playback_speed_scale = 1.0
+	Sfx.clear_pending()
+	ballistics.clear()
 	tracks.clear()
 	herd.populate(int(G.args.get("herdseed", "0")))
 	herd.active = true
@@ -159,7 +165,7 @@ func start_hunt() -> void:
 	elif SaveGame.weapons.size() < 2 and SaveGame.gear.is_empty() and SaveGame.wallet >= 800:
 		hud.show_message("You have %s kr unspent - rifles, binoculars and the moose call are bought under Gear in the main menu." % G.fmt_int(SaveGame.wallet), 8.0)
 	else:
-		hud.show_message("Dawn over Moose Country. %s Wind from %s." % [weather.intro(), wind.from_name()], 7.0)
+		hud.show_message("Dawn over %s. %s Wind from %s." % [valley_name(), weather.intro(), wind.from_name()], 7.0)
 
 func pause() -> void:
 	if mode != Mode.HUNT or get_tree().paused:
@@ -182,21 +188,39 @@ func end_hunt(early := false) -> void:
 		return
 	mode = Mode.SUMMARY
 	get_tree().paused = false
+	_slow_until = 0
 	Engine.time_scale = 1.0
 	AudioServer.playback_speed_scale = 1.0
+	Sfx.clear_pending()
+	ballistics.clear()
 	player.active = false
 	player.visible = false
 	herd.active = false
 	dog.end_hunt()
+	weather.set_kind("clear")
 	hud.visible = false
 	ambience.music_on = true
 	ambience.in_hunt = false
 	var kills: Array = hunt["kills"]
-	var rank := SaveGame.submit_hunt(int(hunt["score"]), kills.size(), float(hunt["longest"]), int(hunt["best"]), int(hunt["shots"]), int(hunt["hits"]))
+	var rank := SaveGame.submit_hunt(int(hunt["score"]), kills.size(), float(hunt["longest"]), int(hunt["best"]), int(hunt["shots"]), int(hunt["hits"]), valley_name())
 	menu_cam.make_current()
 	_place_menu_cam(0.0)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	menus.show_summary(hunt, rank, early)
+
+## The name of the valley being hunted.
+func valley_name() -> String:
+	return TerrainData.valley_name(world.data.seed_v) if world and world.data else "Moose Country"
+
+## Go to another valley: remembered in the save, then the whole game reloads and the
+## loading screen raises the new land from its seed.
+func travel(seed: int) -> void:
+	SaveGame.set_valley(seed)
+	get_tree().paused = false
+	Engine.time_scale = 1.0
+	AudioServer.playback_speed_scale = 1.0
+	Sfx.clear_pending()
+	get_tree().reload_current_scene.call_deferred()
 
 func quit_game() -> void:
 	get_tree().quit()
@@ -415,6 +439,7 @@ func tag_moose(m: Moose) -> void:
 			bonus = int(round(int(e["points"]) * 0.2 / 10.0)) * 10
 			e["points"] = int(e["points"]) + bonus
 			e["tagged"] = true
+			hunt["best"] = maxi(int(hunt["best"]), int(e["points"]))
 	if bonus <= 0:
 		bonus = 50
 	hunt["score"] = int(hunt["score"]) + bonus
@@ -425,12 +450,37 @@ func tag_moose(m: Moose) -> void:
 func range_probe() -> float:
 	var cam := player.cam.global_transform
 	var from := cam.origin
-	var to := from - cam.basis.z * 900.0
+	var dir := -cam.basis.z
+	var to := from + dir * 900.0
 	var best := -1.0
 	var gh = world.data.ray(from, to)
 	if gh != null:
 		best = from.distance_to(gh)
-	var md := herd.probe(from, to)
+	# water surface (y = 0 over lake bed)
+	if from.y > 0.0 and to.y <= 0.0:
+		var tw := from.y / maxf(from.y - to.y, 0.0001)
+		var wp := from.lerp(to, tw)
+		wp.y = 0.0
+		if world.data.height(wp.x, wp.z) < 0.0:
+			var wd := from.distance_to(wp)
+			if best < 0.0 or wd < best:
+				best = wd
+	var end := from + dir * best if best > 0.0 else to
+	if world.structures:
+		var sh: Dictionary = world.structures.ray(from, end)
+		if not sh.is_empty():
+			var sd := from.distance_to(sh["pos"])
+			if best < 0.0 or sd < best:
+				best = sd
+				end = from + dir * best
+	if world.flora:
+		var fh: Dictionary = world.flora.ray(from, end)
+		if not fh.is_empty():
+			var fd := from.distance_to(fh["pos"])
+			if best < 0.0 or fd < best:
+				best = fd
+				end = from + dir * best
+	var md := herd.probe(from, end)
 	if md > 0.0 and (best < 0.0 or md < best):
 		best = md
 	return best

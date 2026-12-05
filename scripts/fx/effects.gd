@@ -74,6 +74,10 @@ func _make(kind: String) -> CPUParticles3D:
 	p.mesh = _quad
 	p.one_shot = true
 	p.emitting = false
+	p.visible = false
+	p.finished.connect(func():
+		if not p.emitting:
+			p.visible = false)
 	p.explosiveness = 0.94
 	p.local_coords = false
 	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -177,6 +181,7 @@ func _burst(kind: String, pos: Vector3, dir: Vector3, color := Color.WHITE, scal
 	var l := _daylight()
 	p.color = Color(color.r * l, color.g * l, color.b * l, color.a)
 	p.scale = Vector3.ONE * scale_mul
+	p.visible = true
 	p.restart()
 	p.emitting = true
 

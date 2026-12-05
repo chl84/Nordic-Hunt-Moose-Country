@@ -21,8 +21,8 @@ varying float fade;
 
 void vertex() {
 	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	float near = 1.0 - smoothstep(sense_radius * 0.7, sense_radius, length(wp - sense_center));
-	float same = 1.0 - step(0.002, abs(INSTANCE_CUSTOM.r - trail_id));
+	float near = sense_radius > 0.001 ? (1.0 - smoothstep(sense_radius * 0.7, sense_radius, length(wp - sense_center))) : 0.0;
+	float same = 1.0 - step(0.0009, abs(INSTANCE_CUSTOM.r - trail_id));
 	hl = clamp(near * sense_strength + same * trail_strength, 0.0, 1.0);
 	fade = INSTANCE_CUSTOM.g;
 	// lift highlighted marks slightly so they read through grass

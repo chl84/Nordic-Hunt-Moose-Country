@@ -5,6 +5,8 @@ extends RefCounted
 ## and tree trunks. The solved particle cloud drives the skeleton.
 
 const GRAV := Vector3(0, -12.5, 0)
+const FIXED_H := 1.0 / 120.0
+const MAX_SUBSTEPS := 6
 const B := MooseModel.B
 
 var skel: Skeleton3D
@@ -12,6 +14,7 @@ var owner_xf: Transform3D
 var scale := 1.0
 var p := PackedVector3Array()
 var pp := PackedVector3Array()
+var _prev_p := PackedVector3Array()
 var radius := PackedFloat32Array()
 var inv_mass := PackedFloat32Array()
 var sticks: Array = []        ## [i, j, length]
@@ -19,6 +22,7 @@ var mins: Array = []          ## [i, j, min length]
 var rest_pts: Array = []      ## model-space rest points of the particles
 var asleep := false
 var age := 0.0
+var _acc := 0.0
 var _still := 0.0
 var _thumped := false
 var _f_torso_rest: Transform3D
@@ -33,7 +37,7 @@ func setup(p_skel: Skeleton3D, p_scale: float, velocity: Vector3, hit_pos: Vecto
 	pp.resize(n)
 	radius.resize(n)
 	inv_mass.resize(n)
-	var h := 1.0 / 120.0
+	var h := FIXED_H
 	for i in n:
 		var r: Array = MooseModel.RAG[i]
 		var pt: Vector3 = r[1]
@@ -50,6 +54,8 @@ func setup(p_skel: Skeleton3D, p_scale: float, velocity: Vector3, hit_pos: Vecto
 		if d < 1.3 * scale:
 			v += impulse * (1.0 - d / (1.3 * scale)) * inv_mass[i] * 4.0
 		pp[i] = world - v * h
+	_prev_p = p.duplicate()
+	_acc = 0.0
 	# rigid torso (fully braced) and rigid head
 	for group in [[0, 1, 2, 3, 4, 5, 6, 7], [8, 9, 10, 11]]:
 		for a in group.size():
@@ -78,21 +84,25 @@ func push(at: Vector3, impulse: Vector3) -> void:
 	asleep = false
 	_still = 0.0
 	age = minf(age, 1.0)
-	var h := 1.0 / 120.0
+	_prev_p = p.duplicate()
+	_acc = 0.0
 	for i in p.size():
 		var d := p[i].distance_to(at)
 		if d < 1.0 * scale:
-			pp[i] -= impulse * (1.0 - d / (1.0 * scale)) * inv_mass[i] * 3.0 * h
+			pp[i] -= impulse * (1.0 - d / (1.0 * scale)) * inv_mass[i] * 3.0 * FIXED_H
 
 func step(dt: float) -> void:
-	if asleep:
+	if asleep or dt <= 0.0:
 		return
-	age += dt
-	var sub := 2
-	var h := dt / sub
+	_acc = minf(_acc + dt, FIXED_H * MAX_SUBSTEPS)
 	var t: TerrainData = G.terrain
-	var moved := 0.0
-	for s in sub:
+	var h := FIXED_H
+	var stepped := 0
+	while _acc >= h and stepped < MAX_SUBSTEPS:
+		_acc -= h
+		stepped += 1
+		age += h
+		_prev_p = p.duplicate()
 		for i in p.size():
 			var v := (p[i] - pp[i]) * 0.992
 			pp[i] = p[i]
@@ -123,14 +133,22 @@ func step(dt: float) -> void:
 		# ground (lakes: the carcass floats low in the water)
 		for i in p.size():
 			var q := p[i]
-			var ground := maxf(t.height(q.x, q.z), -0.45) + radius[i]
+			var bed := t.height(q.x, q.z)
+			var solid := bed + radius[i]
+			var ground := maxf(bed, -0.45) + radius[i]
 			if q.y < ground:
 				var depth := ground - q.y
-				q.y = ground
-				var fr := 0.55 if t.height(q.x, q.z) > -0.3 else 0.12
+				if q.y < solid:
+					q.y = solid
+				else:
+					# Buoyancy lifts submerged particles smoothly so deep-water parts don't pancake & explode
+					q.y = minf(ground, q.y + 0.025)
+				var fr := 0.55 if bed > -0.3 else 0.12
 				var prev := pp[i]
 				prev.x = lerpf(prev.x, q.x, fr)
 				prev.z = lerpf(prev.z, q.z, fr)
+				if prev.y < q.y:
+					prev.y = q.y
 				pp[i] = prev
 				p[i] = q
 				if not _thumped and i < 8 and depth > 0.004 and age > 0.15:
@@ -142,21 +160,25 @@ func step(dt: float) -> void:
 			for i in 8:
 				var q: Vector3 = G.flora.push_out(p[i], radius[i] * 0.8)
 				p[i] = q
-	for i in p.size():
-		moved = maxf(moved, (p[i] - pp[i]).length())
-	if moved < 0.0016 and age > 1.2:
-		_still += dt
-	else:
-		_still = 0.0
-	if _still > 0.7 or age > 12.0:
-		asleep = true
+		var moved := 0.0
+		for i in p.size():
+			moved = maxf(moved, (p[i] - pp[i]).length())
+		if moved < 0.0016 and age > 1.2:
+			_still += h
+		else:
+			_still = 0.0
+		if _still > 0.7 or age > 12.0:
+			asleep = true
+			_acc = 0.0
+			break
 
 # ----------------------------------------------------- particles -> bones
 static func _frame(origin: Vector3, y_dir: Vector3, x_hint: Vector3) -> Transform3D:
-	var y := y_dir.normalized()
+	var y := y_dir.normalized() if y_dir.length_squared() > 1e-8 else Vector3.UP
 	var x := (x_hint - y * x_hint.dot(y))
 	if x.length_squared() < 1e-6:
-		x = y.cross(Vector3.FORWARD)
+		var fallback := Vector3.FORWARD if absf(y.z) < 0.9 else Vector3.RIGHT
+		x = y.cross(fallback)
 	x = x.normalized()
 	return Transform3D(Basis(x, y, x.cross(y)), origin)
 
@@ -171,8 +193,9 @@ static func _head_frame_from(pts: Array) -> Transform3D:
 
 func _arr() -> Array:
 	var a := []
+	var alpha := 1.0 if asleep or _prev_p.size() != p.size() else clampf(_acc / FIXED_H, 0.0, 1.0)
 	for i in p.size():
-		a.append(p[i])
+		a.append(_prev_p[i].lerp(p[i], alpha) if alpha < 1.0 else p[i])
 	return a
 
 func apply() -> void:
@@ -185,20 +208,20 @@ func apply() -> void:
 	_set_rigid(B.ROOT, inv, torso_map)
 	_set_rigid(B.HIPS, inv, torso_map)
 	_set_rigid(B.CHEST, inv, torso_map)
-	_set_chain(B.NECK, inv, 7, 8, right, Vector3.RIGHT)
+	_set_chain(B.NECK, inv, pts, 7, 8, right, Vector3.RIGHT)
 	var head := _head_frame_from(pts)
 	var head_map := head * Transform3D(sc, Vector3.ZERO) * _f_head_rest.affine_inverse()
 	_set_rigid(B.HEAD, inv, head_map)
-	_set_chain(B.FL_U, inv, 2, 12, right, Vector3.RIGHT)
-	_set_chain(B.FL_L, inv, 12, 13, right, Vector3.RIGHT)
-	_set_chain(B.FR_U, inv, 3, 14, right, Vector3.RIGHT)
-	_set_chain(B.FR_L, inv, 14, 15, right, Vector3.RIGHT)
-	_set_chain(B.HL_T, inv, 0, 16, right, Vector3.RIGHT)
-	_set_chain(B.HL_S, inv, 16, 17, right, Vector3.RIGHT)
-	_set_chain(B.HL_C, inv, 17, 18, right, Vector3.RIGHT)
-	_set_chain(B.HR_T, inv, 1, 19, right, Vector3.RIGHT)
-	_set_chain(B.HR_S, inv, 19, 20, right, Vector3.RIGHT)
-	_set_chain(B.HR_C, inv, 20, 21, right, Vector3.RIGHT)
+	_set_chain(B.FL_U, inv, pts, 2, 12, right, Vector3.RIGHT)
+	_set_chain(B.FL_L, inv, pts, 12, 13, right, Vector3.RIGHT)
+	_set_chain(B.FR_U, inv, pts, 3, 14, right, Vector3.RIGHT)
+	_set_chain(B.FR_L, inv, pts, 14, 15, right, Vector3.RIGHT)
+	_set_chain(B.HL_T, inv, pts, 0, 16, right, Vector3.RIGHT)
+	_set_chain(B.HL_S, inv, pts, 16, 17, right, Vector3.RIGHT)
+	_set_chain(B.HL_C, inv, pts, 17, 18, right, Vector3.RIGHT)
+	_set_chain(B.HR_T, inv, pts, 1, 19, right, Vector3.RIGHT)
+	_set_chain(B.HR_S, inv, pts, 19, 20, right, Vector3.RIGHT)
+	_set_chain(B.HR_C, inv, pts, 20, 21, right, Vector3.RIGHT)
 
 ## Bone carried rigidly by a frame map (model space -> world).
 func _set_rigid(bone: int, inv: Transform3D, map: Transform3D) -> void:
@@ -207,11 +230,13 @@ func _set_rigid(bone: int, inv: Transform3D, map: Transform3D) -> void:
 	skel.set_bone_global_pose(bone, Transform3D(local.basis.orthonormalized(), local.origin))
 
 ## Bone that runs from particle `a` to particle `b`.
-func _set_chain(bone: int, inv: Transform3D, a: int, b: int, x_hint: Vector3, x_hint_rest: Vector3) -> void:
-	var cur := _frame(p[a], p[b] - p[a], x_hint)
+func _set_chain(bone: int, inv: Transform3D, pts: Array, a: int, b: int, x_hint: Vector3, x_hint_rest: Vector3) -> void:
+	var pa: Vector3 = pts[a]
+	var pb: Vector3 = pts[b]
+	var cur := _frame(pa, pb - pa, x_hint)
 	var rest_f := _frame(rest_pts[a], (rest_pts[b] as Vector3) - rest_pts[a], x_hint_rest)
 	var basis := cur.basis * rest_f.basis.inverse()
-	var local := inv * Transform3D(basis, p[a])
+	var local := inv * Transform3D(basis, pa)
 	skel.set_bone_global_pose(bone, Transform3D(local.basis.orthonormalized(), local.origin))
 
 func centre() -> Vector3:
