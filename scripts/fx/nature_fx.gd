@@ -7,6 +7,7 @@ extends Node3D
 # ------------------------------------------------------------------- mist
 var _mist: MultiMeshInstance3D
 var _mist_mat: ShaderMaterial
+var _last_mist_a := -1.0
 var mist_scale := 1.0           ## 0 hides the mist (dev A/B)
 
 # ----------------------------------------------------------------- breath
@@ -29,6 +30,9 @@ var _crowns := PackedFloat32Array()
 var _crown_t := 0.0
 var _spawn_acc := 0.0
 var _noise_img: Image
+var _noise_bytes := PackedByteArray()
+var _noise_w := 0
+var _noise_h := 0
 var _rng := RandomNumberGenerator.new()
 
 func _ready() -> void:
@@ -41,7 +45,8 @@ func _process(dt: float) -> void:
 	var t: float = G.sky.time if G.sky else 0.5
 	var a := mist_amount(t) * mist_scale
 	_mist.visible = a > 0.01
-	if _mist.visible:
+	if _mist.visible and absf(a - _last_mist_a) > 0.0005:
+		_last_mist_a = a
 		_mist_mat.set_shader_parameter("amount", a)
 	var cam := get_viewport().get_camera_3d()
 	if cam == null:
@@ -234,6 +239,7 @@ func _build_leaves() -> void:
 	_leaf_mm.use_colors = true
 	_leaf_mm.mesh = q
 	_leaf_mm.instance_count = LEAVES
+	_leaf_mm.visible_instance_count = 0
 	var mmi := MultiMeshInstance3D.new()
 	mmi.name = "Leaves"
 	mmi.multimesh = _leaf_mm
@@ -248,23 +254,36 @@ func _build_leaves() -> void:
 	_noise_img = G.world.noise_tex.get_image()
 	if _noise_img.is_compressed():
 		_noise_img.decompress()
+	if _noise_img.get_format() != Image.FORMAT_RGBA8:
+		_noise_img.convert(Image.FORMAT_RGBA8)
+	_noise_w = _noise_img.get_width()
+	_noise_h = _noise_img.get_height()
+	_noise_bytes = _noise_img.get_data()
 
 ## The gust passing over `p` (0..1): atmo_gust() in atmo.gdshaderinc, on the CPU, so the
 ## leaves come off and blow about when the grass leans.
 func gust_at(p: Vector3) -> float:
+	if _noise_w <= 0 or _noise_h <= 0:
+		return 0.0
 	var time := fmod(G.shader_time, 3600.0)
 	var wd: Vector2 = G.wind.dir if G.wind else Vector2(0.8, 0.6)
 	var xz := Vector2(p.x, p.z)
 	var uv := Vector2(xz.dot(wd) * 0.014 - time * 0.1, xz.dot(Vector2(-wd.y, wd.x)) * 0.006)
-	var w := _noise_img.get_width()
-	var h := _noise_img.get_height()
+	var w := _noise_w
+	var h := _noise_h
 	var x := uv.x * w - 0.5
 	var y := uv.y * h - 0.5
 	var x0 := floori(x)
 	var y0 := floori(y)
-	var a := lerpf(_noise_img.get_pixel(posmod(x0, w), posmod(y0, h)).r, _noise_img.get_pixel(posmod(x0 + 1, w), posmod(y0, h)).r, x - x0)
-	var b := lerpf(_noise_img.get_pixel(posmod(x0, w), posmod(y0 + 1, h)).r, _noise_img.get_pixel(posmod(x0 + 1, w), posmod(y0 + 1, h)).r, x - x0)
-	return smoothstep(0.45, 0.78, lerpf(a, b, y - y0))
+	var fx := x - x0
+	var fy := y - y0
+	var ix0 := posmod(x0, w)
+	var ix1 := posmod(x0 + 1, w)
+	var r0 := posmod(y0, h) * w
+	var r1 := posmod(y0 + 1, h) * w
+	var a := lerpf(_noise_bytes[(r0 + ix0) * 4], _noise_bytes[(r0 + ix1) * 4], fx)
+	var b := lerpf(_noise_bytes[(r1 + ix0) * 4], _noise_bytes[(r1 + ix1) * 4], fx)
+	return smoothstep(0.45, 0.78, lerpf(a, b, fy) * (1.0 / 255.0))
 
 func _spawn_leaf() -> void:
 	var n := _crowns.size() / 4
@@ -314,6 +333,8 @@ func _update_leaves(dt: float, cam: Camera3D) -> void:
 		while _spawn_acc >= 1.0:
 			_spawn_acc -= 1.0
 			_spawn_leaf()
+	var dirty := false
+	var active_max := -1
 	for i in LEAVES:
 		var lf: Dictionary = _leaves[i]
 		var o := i * 16
@@ -321,7 +342,10 @@ func _update_leaves(dt: float, cam: Camera3D) -> void:
 			if _leaf_buf[o] != 0.0 or _leaf_buf[o + 5] != 0.0:
 				for k in 12:
 					_leaf_buf[o + k] = 0.0
+				dirty = true
 			continue
+		dirty = true
+		active_max = i
 		var pos: Vector3 = lf["pos"]
 		var basis: Basis = lf["basis"]
 		var fade := 1.0
@@ -364,7 +388,11 @@ func _update_leaves(dt: float, cam: Camera3D) -> void:
 		_leaf_buf[o + 13] = col.g
 		_leaf_buf[o + 14] = col.b
 		_leaf_buf[o + 15] = 1.0
-	_leaf_mm.buffer = _leaf_buf
+	var vis := active_max + 1
+	if _leaf_mm.visible_instance_count != vis:
+		_leaf_mm.visible_instance_count = vis
+	if dirty:
+		_leaf_mm.buffer = _leaf_buf
 
 ## Active leaves (falling, lying): for tests.
 func leaf_count() -> Vector2i:

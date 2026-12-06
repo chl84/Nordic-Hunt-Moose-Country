@@ -42,14 +42,17 @@ void vertex() {
 	float cap = atmo_weather.y * smoothstep(0.1, 0.7, wn.y) * 0.75;
 	alb = mix(alb, vec3(0.95, 0.97, 1.0), cap);
 	alb *= 1.0 - 0.2 * atmo_weather.x * (1.0 - cap);
-	vec4 haze = atmo_fogging(wp, CAMERA_POSITION_WORLD);
+	vec4 haze = atmo_fogging_v(-to_eye, dist, CAMERA_POSITION_WORLD.y);
 	tone = alb * atmo_keep(haze.a);
 	glow = atmo_emit(haze, vec3(0.0));
 }
 
 void fragment() {
 	vec4 t = texture(card_tex, UV);
-	// the atlas's smaller copies keep the share of solid pixels, so one cut-off serves every distance
+	// Early discard skips tint/normal math on transparent card corners (~50%+ of pixels).
+	if (t.a < 0.5) {
+		discard;
+	}
 	ALPHA = t.a;
 	ALPHA_SCISSOR_THRESHOLD = 0.5;
 	// blue is each leaf's own tint: towards orange one way, towards lime the other
@@ -64,7 +67,8 @@ void fragment() {
 void light() {
 	float ndl = dot(NORMAL, LIGHT);
 	float wrap = clamp((ndl + 0.45) / 1.45, 0.0, 1.0);
-	float through = pow(clamp(dot(VIEW, -LIGHT), 0.0, 1.0), 3.0) * clamp(0.6 - ndl * 0.5, 0.0, 1.0) * 0.7;
+	float tl = clamp(dot(VIEW, -LIGHT), 0.0, 1.0);
+	float through = tl * tl * tl * clamp(0.6 - ndl * 0.5, 0.0, 1.0) * 0.7;
 	float cl = LIGHT_IS_DIRECTIONAL ? cloud_v : 1.0;
 	DIFFUSE_LIGHT += LIGHT_COLOR * ATTENUATION * cl * (wrap + through) / PI;
 }

@@ -76,7 +76,7 @@ atmo_haze={
 }
 atmo_fog={
 "type": "vec4",
-"value": Vector4(0.0006, 120, 0.26, 0)
+"value": Vector4(0.0006, 120, 0.26, 1)
 }
 atmo_cloud={
 "type": "vec4",

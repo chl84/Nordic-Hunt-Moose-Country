@@ -11,12 +11,17 @@ var prints: Array = []        ## [pos, heading(Vector2), time, moose_id, kind_na
 var blood: Array = []         ## [pos, time, moose_id, kind_name]
 var _pi := 0
 var _bi := 0
+var _p_used := 0
+var _b_used := 0
 var _mm_p: MultiMesh
 var _mm_b: MultiMesh
 var _mat_p: ShaderMaterial
 var _mat_b: ShaderMaterial
 var _sense_t := 0.0
 var _trail_t := 0.0
+var _last_sense := -1.0
+var _last_trail := -1.0
+var _last_day := -1.0
 var clock := 0.0
 
 func _ready() -> void:
@@ -47,8 +52,7 @@ func _multimesh(count: int, size: Vector2, mat: Material) -> MultiMesh:
 	mm.use_custom_data = true
 	mm.mesh = pm
 	mm.instance_count = count
-	for i in count:
-		mm.set_instance_transform(i, Transform3D(Basis.IDENTITY.scaled(Vector3.ZERO), Vector3(0, -500, 0)))
+	mm.visible_instance_count = 0
 	var mmi := MultiMeshInstance3D.new()
 	mmi.multimesh = mm
 	mmi.material_override = mat
@@ -99,16 +103,21 @@ static func _splat_texture() -> ImageTexture:
 	return ImageTexture.create_from_image(img)
 
 func clear() -> void:
-	for i in MAX_PRINTS:
+	for i in _p_used:
 		prints[i] = null
-		_mm_p.set_instance_transform(i, Transform3D(Basis.IDENTITY.scaled(Vector3.ZERO), Vector3(0, -500, 0)))
-	for i in MAX_BLOOD:
+	for i in _b_used:
 		blood[i] = null
-		_mm_b.set_instance_transform(i, Transform3D(Basis.IDENTITY.scaled(Vector3.ZERO), Vector3(0, -500, 0)))
 	_pi = 0
 	_bi = 0
+	_p_used = 0
+	_b_used = 0
+	_mm_p.visible_instance_count = 0
+	_mm_b.visible_instance_count = 0
 	_sense_t = 0.0
 	_trail_t = 0.0
+	_last_sense = 0.0
+	_last_trail = 0.0
+	_last_day = -1.0
 	clock = 0.0
 	for m in [_mat_p, _mat_b]:
 		m.set_shader_parameter("sense_strength", 0.0)
@@ -133,6 +142,9 @@ func add_print(pos: Vector3, heading: Vector2, moose_id: int, kind_name: String,
 	_mm_p.set_instance_transform(_pi, _ground_xf(pos, heading, 1.0))
 	_mm_p.set_instance_custom_data(_pi, Color(float(moose_id) / 512.0, 1.0, 0, 0))
 	_pi = (_pi + 1) % MAX_PRINTS
+	if _p_used < MAX_PRINTS:
+		_p_used += 1
+		_mm_p.visible_instance_count = _p_used
 
 func add_blood(pos: Vector3, size: float, moose_id: int, kind_name: String) -> void:
 	if not Settings.get_v("blood") or G.terrain.height(pos.x, pos.z) < 0.02:
@@ -141,12 +153,15 @@ func add_blood(pos: Vector3, size: float, moose_id: int, kind_name: String) -> v
 	_mm_b.set_instance_transform(_bi, _ground_xf(pos, Vector2.from_angle(randf() * TAU), size))
 	_mm_b.set_instance_custom_data(_bi, Color(float(moose_id) / 512.0, 1.0, 0, 0))
 	_bi = (_bi + 1) % MAX_BLOOD
+	if _b_used < MAX_BLOOD:
+		_b_used += 1
+		_mm_b.visible_instance_count = _b_used
 
 ## Closest mark within `radius` (blood wins over prints). {} if none.
 func nearest(p: Vector3, radius: float) -> Dictionary:
 	var best := {}
 	var bd := radius * radius
-	for i in MAX_BLOOD:
+	for i in _b_used:
 		var b = blood[i]
 		if b == null:
 			continue
@@ -156,7 +171,7 @@ func nearest(p: Vector3, radius: float) -> Dictionary:
 			best = {"blood": true, "pos": b[0], "time": b[1], "id": b[2], "kind": b[3]}
 	if not best.is_empty():
 		return best
-	for i in MAX_PRINTS:
+	for i in _p_used:
 		var t = prints[i]
 		if t == null:
 			continue
@@ -180,13 +195,14 @@ func describe(info: Dictionary) -> String:
 ## Light up every mark within `radius` for a while. Returns how many there are.
 func highlight(center: Vector3, radius: float, seconds: float) -> int:
 	var n := 0
-	for i in MAX_PRINTS:
+	var r2 := radius * radius
+	for i in _p_used:
 		var t = prints[i]
-		if t != null and (t[0] as Vector3).distance_to(center) < radius:
+		if t != null and (t[0] as Vector3).distance_squared_to(center) < r2:
 			n += 1
-	for i in MAX_BLOOD:
+	for i in _b_used:
 		var b = blood[i]
-		if b != null and (b[0] as Vector3).distance_to(center) < radius:
+		if b != null and (b[0] as Vector3).distance_squared_to(center) < r2:
 			n += 1
 	for m in [_mat_p, _mat_b]:
 		m.set_shader_parameter("sense_center", center)
@@ -205,10 +221,20 @@ func _process(dt: float) -> void:
 	clock += dt
 	_sense_t = maxf(_sense_t - dt, 0.0)
 	_trail_t = maxf(_trail_t - dt, 0.0)
+	var sense := clampf(_sense_t, 0.0, 1.0)
+	var trail := clampf(_trail_t, 0.0, 1.0)
 	var day := 1.0
 	if G.sky:
 		day = 0.55 + 0.45 * sin(PI * clampf(G.sky.time, 0.03, 0.97))
-	for m in [_mat_p, _mat_b]:
-		m.set_shader_parameter("sense_strength", clampf(_sense_t, 0.0, 1.0))
-		m.set_shader_parameter("trail_strength", clampf(_trail_t, 0.0, 1.0))
-		m.set_shader_parameter("daylight", day)
+	if absf(sense - _last_sense) > 0.0005:
+		_last_sense = sense
+		_mat_p.set_shader_parameter("sense_strength", sense)
+		_mat_b.set_shader_parameter("sense_strength", sense)
+	if absf(trail - _last_trail) > 0.0005:
+		_last_trail = trail
+		_mat_p.set_shader_parameter("trail_strength", trail)
+		_mat_b.set_shader_parameter("trail_strength", trail)
+	if absf(day - _last_day) > 0.0005:
+		_last_day = day
+		_mat_p.set_shader_parameter("daylight", day)
+		_mat_b.set_shader_parameter("daylight", day)

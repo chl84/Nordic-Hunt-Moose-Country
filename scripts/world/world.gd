@@ -5,9 +5,9 @@ extends Node3D
 
 signal progress(fraction: float, label: String)
 
-const CHUNK_Q := 32          ## quads per chunk side at full resolution
-const CHUNKS := 16
-const CHUNK_SIZE := 64.0
+const CHUNK_Q := 64          ## quads per chunk side at full resolution (128 m chunks: 4x fewer draws)
+const CHUNKS := 8
+const CHUNK_SIZE := 128.0
 
 var data: TerrainData
 var sky: SkySystem
@@ -106,7 +106,8 @@ func _log(what: String) -> void:
 		print("[world] %s @ %d ms" % [what, Time.get_ticks_msec() - _t0])
 
 func _apply_settings() -> void:
-	var lod := 230.0 + 60.0 * int(Settings.get_v("view_distance"))
+	# +32 m compensates for half-chunk centre shift (128 m vs 64 m) so full-detail reach never shrinks.
+	var lod := 262.0 + 60.0 * int(Settings.get_v("view_distance"))
 	for m in _chunks_hi:
 		m.visibility_range_end = lod
 	for m in _chunks_lo:
@@ -243,25 +244,114 @@ func _build_far_ring() -> void:
 	mi.mesh = mesh
 	mi.material_override = far_mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 	add_child(mi)
 
 func _build_water() -> void:
-	var pm := PlaneMesh.new()
-	pm.size = Vector2(1020.0, 1020.0)
-	pm.subdivide_width = 8
-	pm.subdivide_depth = 8
 	water_mat = ShaderMaterial.new()
 	water_mat.shader = load("res://shaders/water.gdshader")
 	water_mat.set_shader_parameter("depth_tex", depth_tex)
 	water_mat.set_shader_parameter("noise_tex", noise_tex)
 	water_mat.set_shader_parameter("skyline_tex", _skyline_texture())
 	water_mat.set_shader_parameter("map_tex", map_tex)
-	var mi := MeshInstance3D.new()
-	mi.name = "Water"
-	mi.mesh = pm
-	mi.material_override = water_mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(mi)
+	var root := Node3D.new()
+	root.name = "Water"
+	add_child(root)
+	# Build tightly fitted 16 m grid meshes per lake so lakes frustum-cull away from water
+	# and vertices are dense enough (16 m vs 128 m) for accurate vertex-level cloud shadows.
+	const WSTEP := 8        # 8 terrain cells = 16 m per water quad
+	var n := TerrainData.N
+	var gw := (n - 1) / WSTEP   # 64
+	var cell_m := TerrainData.CELL * WSTEP
+	var hts := data.heights
+	var wet := PackedByteArray()
+	wet.resize(gw * gw)
+	for j in n:
+		var row := j * n
+		var cz := mini(j >> 3, gw - 1)
+		var jb := (j & 7) == 0 and j < n - 1 and cz > 0
+		for i in n:
+			if hts[row + i] < 0.35:
+				var cx := mini(i >> 3, gw - 1)
+				wet[cz * gw + cx] = 1
+				if (i & 7) == 0 and i < n - 1 and cx > 0:
+					wet[cz * gw + cx - 1] = 1
+				if jb:
+					wet[(cz - 1) * gw + cx] = 1
+	var lakes := data.lakes
+	var ng := maxi(lakes.size(), 1)
+	var groups: Array = []
+	for _g in ng:
+		groups.append(PackedInt32Array())
+	for cz in gw:
+		var wz := (cz + 0.5) * cell_m - TerrainData.HALF
+		for cx in gw:
+			if wet[cz * gw + cx] == 0:
+				continue
+			var wx := (cx + 0.5) * cell_m - TerrainData.HALF
+			var best := 0
+			if lakes.size() > 1:
+				var best_d := INF
+				for li in lakes.size():
+					var L: Array = lakes[li]
+					var dx: float = (wx - float(L[0])) / maxf(float(L[2]), 1.0)
+					var dz: float = (wz - float(L[1])) / maxf(float(L[3]), 1.0)
+					var d2 := dx * dx + dz * dz
+					if d2 < best_d:
+						best_d = d2
+						best = li
+			var grp: PackedInt32Array = groups[best]
+			grp.append(cz * gw + cx)
+			groups[best] = grp
+	var vgrid := gw + 1
+	for gi in ng:
+		var cells: PackedInt32Array = groups[gi]
+		if cells.is_empty():
+			continue
+		var vmap := PackedInt32Array()
+		vmap.resize(vgrid * vgrid)
+		vmap.fill(-1)
+		var verts := PackedVector3Array()
+		var norms := PackedVector3Array()
+		var indices := PackedInt32Array()
+		indices.resize(cells.size() * 6)
+		var k := 0
+		for cid in cells:
+			var cx := cid % gw
+			var cz := cid / gw
+			var c_ids := [cz * vgrid + cx, cz * vgrid + cx + 1, (cz + 1) * vgrid + cx, (cz + 1) * vgrid + cx + 1]
+			var vi := [0, 0, 0, 0]
+			for ci in 4:
+				var key: int = c_ids[ci]
+				var idx := vmap[key]
+				if idx < 0:
+					idx = verts.size()
+					vmap[key] = idx
+					var vx := (key % vgrid) * cell_m - TerrainData.HALF
+					var vz := (key / vgrid) * cell_m - TerrainData.HALF
+					verts.append(Vector3(vx, 0.0, vz))
+					norms.append(Vector3.UP)
+				vi[ci] = idx
+			indices[k] = vi[0]
+			indices[k + 1] = vi[1]
+			indices[k + 2] = vi[3]
+			indices[k + 3] = vi[0]
+			indices[k + 4] = vi[3]
+			indices[k + 5] = vi[2]
+			k += 6
+		var arr := []
+		arr.resize(Mesh.ARRAY_MAX)
+		arr[Mesh.ARRAY_VERTEX] = verts
+		arr[Mesh.ARRAY_NORMAL] = norms
+		arr[Mesh.ARRAY_INDEX] = indices
+		var mesh := ArrayMesh.new()
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		var mi := MeshInstance3D.new()
+		mi.mesh = mesh
+		mi.material_override = water_mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+		root.add_child(mi)
 
 ## How high the land stands above the horizon in every compass direction, seen
 ## from the big lake. The water shader mirrors the mountains from this instead

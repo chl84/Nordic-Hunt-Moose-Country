@@ -26,9 +26,14 @@ var _cloud_offset := Vector2.ZERO
 var cloud_scale := 1.0              ## 0 turns the cloud shadows off (dev A/B)
 var _shadow_off := Vector2(0.37, 0.61)
 var _cloud_img: Image
+var _cloud_bytes := PackedByteArray()
+var _cloud_w := 0
+var _cloud_h := 0
 var _sun_energy := 1.0
 var cam_sun := 1.0                  ## share of the sun reaching the camera through the clouds
 var _applied_time := -1.0
+var _fog_density := 0.0006
+var _fog_cam_y := -1.0
 
 var haze_height := 150.0       ## metres over which the haze thins by 1/e: low mist at dawn, deep haze at noon
 var _step_timer := 0.0
@@ -41,6 +46,11 @@ func _ready() -> void:
 	_cloud_img = cloud_tex.get_image()
 	if _cloud_img.is_compressed():
 		_cloud_img.decompress()
+	if _cloud_img.get_format() != Image.FORMAT_RGBA8:
+		_cloud_img.convert(Image.FORMAT_RGBA8)
+	_cloud_w = _cloud_img.get_width()
+	_cloud_h = _cloud_img.get_height()
+	_cloud_bytes = _cloud_img.get_data()
 	RenderingServer.global_shader_parameter_set(&"atmo_cloud_tex", cloud_tex)
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
@@ -130,6 +140,14 @@ func _update_cloud_shadows(dt: float) -> void:
 	if G.args.has("cloudshadow"):
 		strength *= float(G.args["cloudshadow"])
 	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
+	if cam:
+		var ey := maxf(cam.global_position.y, 0.0)
+		if absf(ey - _fog_cam_y) > 0.05:
+			_fog_cam_y = ey
+			var sy := maxf(haze_height, 1.0)
+			var cs := exp(-ey / sy)
+			RenderingServer.global_shader_parameter_set(&"atmo_fog", Vector4(_fog_density, haze_height, 0.26, cs))
+			env.fog_density = _fog_density * cs
 	cam_sun = cloud_sun_at(cam.global_position, strength) if cam else 1.0
 	RenderingServer.global_shader_parameter_set(&"atmo_cloud", Vector4(_shadow_off.x, _shadow_off.y, strength, cam_sun))
 	sun.light_energy = _sun_energy * cam_sun
@@ -155,17 +173,22 @@ func cloud_sun_at(p: Vector3, strength: float) -> float:
 
 ## Bilinear, repeating lookup of one channel of the cloud texture, as the GPU filters it.
 func _cloud_texel(uv: Vector2, ch: int) -> float:
-	var w := _cloud_img.get_width()
-	var h := _cloud_img.get_height()
+	var w := _cloud_w
+	var h := _cloud_h
 	var x := uv.x * w - 0.5
 	var y := uv.y * h - 0.5
 	var x0 := floori(x)
 	var y0 := floori(y)
 	var fx := x - x0
 	var fy := y - y0
-	var a := lerpf(_cloud_img.get_pixel(posmod(x0, w), posmod(y0, h))[ch], _cloud_img.get_pixel(posmod(x0 + 1, w), posmod(y0, h))[ch], fx)
-	var b := lerpf(_cloud_img.get_pixel(posmod(x0, w), posmod(y0 + 1, h))[ch], _cloud_img.get_pixel(posmod(x0 + 1, w), posmod(y0 + 1, h))[ch], fx)
-	return lerpf(a, b, fy)
+	var ix0 := posmod(x0, w)
+	var ix1 := posmod(x0 + 1, w)
+	var iy0 := posmod(y0, h) * w
+	var iy1 := posmod(y0 + 1, h) * w
+	var b := _cloud_bytes
+	var r0 := lerpf(float(b[(iy0 + ix0) * 4 + ch]), float(b[(iy0 + ix1) * 4 + ch]), fx)
+	var r1 := lerpf(float(b[(iy1 + ix0) * 4 + ch]), float(b[(iy1 + ix1) * 4 + ch]), fx)
+	return lerpf(r0, r1, fy) * (1.0 / 255.0)
 
 static func _lerp_key(a: Array, b: Array, k: float, i: int):
 	if typeof(a[i]) == TYPE_COLOR:
@@ -236,19 +259,22 @@ func _apply() -> void:
 	rs.global_shader_parameter_set(&"atmo_horizon", _lin(s[4]))
 	var haze_band := clampf(0.3 + density * 210.0, 0.0, 0.9)
 	rs.global_shader_parameter_set(&"atmo_haze", Vector4(haze.x, haze.y, haze.z, haze_band))
-	rs.global_shader_parameter_set(&"atmo_fog", Vector4(density, haze_height, 0.26, 0.0))
+	var eye_y := 0.0
+	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
+	if cam:
+		eye_y = maxf(cam.global_position.y, 0.0)
+	_fog_density = density
+	_fog_cam_y = eye_y
+	var cam_scale := exp(-eye_y / maxf(haze_height, 1.0))
+	rs.global_shader_parameter_set(&"atmo_fog", Vector4(density, haze_height, 0.26, cam_scale))
 	# (setting a material parameter is also what makes the sky re-bake its radiance map)
 	sky_mat.set_shader_parameter("ground_color", (s[5] as Color).lerp(Color(0.42, 0.40, 0.32), 0.45))
 	sky_mat.set_shader_parameter("cloud_lit", s[9])
 	sky_mat.set_shader_parameter("cloud_dark", s[10])
 	sky_mat.set_shader_parameter("cloud_offset", _cloud_offset)
 	# built-in fog still serves the plain materials (cabin, moose, particles)
-	var eye_y := 0.0
-	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
-	if cam:
-		eye_y = maxf(cam.global_position.y, 0.0)
 	env.fog_light_color = (s[4] as Color).lerp(s[5], haze_band)     # the sky at the horizon, as the shaders fade to
-	env.fog_density = density * exp(-eye_y / haze_height)
+	env.fog_density = density * cam_scale
 	env.ambient_light_color = s[7]
 	env.ambient_light_energy = s[8]
 	_applied_time = time

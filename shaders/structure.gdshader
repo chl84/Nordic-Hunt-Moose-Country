@@ -12,7 +12,7 @@ uniform float fill = 0.5;      // soft light from the sky and the ground, so sha
 
 varying vec3 lpos;
 varying vec3 lnrm;
-varying vec3 wpos;
+varying vec4 haze_v;
 varying float cloud_v;              // sun let through the clouds (see atmo_cloud_sun)
 varying float spec_v;
 varying float kind;
@@ -21,8 +21,10 @@ void vertex() {
 	lpos = VERTEX;
 	lnrm = NORMAL;
 	kind = COLOR.a * 10.0;
-	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	cloud_v = atmo_cloud_sun(wpos);
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	cloud_v = atmo_cloud_sun(wp);
+	vec3 to_cam = wp - CAMERA_POSITION_WORLD;
+	haze_v = atmo_fogging_v(to_cam, length(to_cam), CAMERA_POSITION_WORLD.y);
 }
 
 vec3 nz(vec2 p) {
@@ -117,7 +119,7 @@ void fragment() {
 	col = mix(col, vec3(0.78, 0.8, 0.85), cap);
 	col *= 1.0 - 0.28 * atmo_weather.x * (1.0 - cap);
 	rough = mix(rough, 0.5, atmo_weather.x * 0.5 * (1.0 - cap));
-	vec4 haze = atmo_fogging(wpos, CAMERA_POSITION_WORLD);
+	vec4 haze = haze_v;
 	ALBEDO = col * atmo_keep(haze.a);
 	ROUGHNESS = rough;
 	SPECULAR = spec * (1.0 - haze.a);
@@ -136,7 +138,7 @@ void light() {
 	vec3 dl = vec3(0.0);
 	vec3 sl = vec3(0.0);
 	float cl = LIGHT_IS_DIRECTIONAL ? cloud_v : 1.0;
-	atmo_light(NORMAL, LIGHT, VIEW, LIGHT_COLOR * ATTENUATION * cl, ROUGHNESS, METALLIC, spec_v, ALBEDO, SPECULAR_AMOUNT, 1, true, dl, sl);
+	atmo_light(NORMAL, LIGHT, VIEW, LIGHT_COLOR * ATTENUATION * cl, ROUGHNESS, METALLIC, spec_v, ALBEDO, SPECULAR_AMOUNT, 1, spec_v > 0.001, dl, sl);
 	DIFFUSE_LIGHT += dl;
 	SPECULAR_LIGHT += sl;
 }

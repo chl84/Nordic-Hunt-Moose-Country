@@ -37,6 +37,10 @@ var _shown_score := 0.0
 var _holds_px: Array = []
 var _fade := 0.0
 var _canvas: Control
+var _pt_w := PackedFloat32Array()
+var _hint_w := {}
+var _last_wtxt := ""
+var _last_ww := 0.0
 
 func _ready() -> void:
 	G.hud = self
@@ -124,6 +128,14 @@ func _ready() -> void:
 	_fps = UiKit.shadowed(UiKit.label("", 16, UiKit.DIM))
 	_fps.position = Vector2(40, 64)
 	add_child(_fps)
+	var f0 := UiKit.font()
+	var fb0 := UiKit.bold()
+	_pt_w.resize(POINTS.size())
+	for pi in POINTS.size():
+		_pt_w[pi] = fb0.get_string_size(POINTS[pi], HORIZONTAL_ALIGNMENT_LEFT, -1, 19 if pi % 2 == 0 else 14).x
+	for pair in [["holding breath", 13, false], ["breath", 13, false], ["Shift  steady aim", 13, false], ["R  reload", 18, true]]:
+		var fn: Font = fb0 if pair[2] else f0
+		_hint_w[pair[0]] = fn.get_string_size(pair[0], HORIZONTAL_ALIGNMENT_LEFT, -1, int(pair[1])).x
 	_build_map()
 
 func _anchor(c: Control, ax: float, ay: float, x: float, y: float, w: float, h: float) -> void:
@@ -421,9 +433,10 @@ func _draw_hud() -> void:
 		var major := deg % 45 == 0
 		cv.draw_line(Vector2(x, top + (14 if major else 20)), Vector2(x, top + 26), Color(1, 1, 1, 0.75 * a), 2.0 if major else 1.0)
 		if major:
-			var txt: String = POINTS[deg / 45]
+			var pi := deg / 45
+			var txt: String = POINTS[pi]
 			var fs := 19 if deg % 90 == 0 else 14
-			var tw := fb.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+			var tw := _pt_w[pi]
 			cv.draw_string(fb, Vector2(x - tw * 0.5 + 1, top + 9), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0, 0, 0, 0.5 * a))
 			var col := UiKit.ACCENT if deg == 0 else UiKit.TEXT
 			cv.draw_string(fb, Vector2(x - tw * 0.5, top + 8), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(col.r, col.g, col.b, a))
@@ -440,7 +453,10 @@ func _draw_hud() -> void:
 		if wx.y != 0.0:
 			_edge_chevron(cv, Vector2(wx.x + wx.y * 11.0, wy + 4.0), wx.y, WIND_COL)
 		var wtxt := "wind from %s   ·   %s" % [G.wind.from_name(), G.wind.describe()]
-		var ww := f.get_string_size(wtxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
+		if wtxt != _last_wtxt:
+			_last_wtxt = wtxt
+			_last_ww = f.get_string_size(wtxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
+		var ww := _last_ww
 		cv.draw_string(f, Vector2(c.x - ww * 0.5 + 1, top + 72), wtxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, sh)
 		cv.draw_string(f, Vector2(c.x - ww * 0.5, top + 71), wtxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(WIND_COL, 0.75))
 	var dog: Dog = G.dog
@@ -493,11 +509,11 @@ func _draw_hud() -> void:
 		cv.draw_rect(Rect2(c.x - bw * 0.5, y, bw, 4), Color(0, 0, 0, 0.45))
 		cv.draw_rect(Rect2(c.x - bw * 0.5, y, bw * pl.breath, 4), UiKit.ACCENT if pl.breath > 0.25 else UiKit.BAD)
 		var hint := "holding breath" if pl.holding_breath else "breath"
-		var tw := f.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+		var tw: float = _hint_w[hint]
 		cv.draw_string(f, Vector2(c.x - tw * 0.5, y - 6), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1, 1, 1, 0.7))
 	elif w.ads > 0.9 and scoped and pl.breath >= 0.995:
 		var hint := "Shift  steady aim"
-		var tw := f.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+		var tw: float = _hint_w[hint]
 		cv.draw_string(f, Vector2(c.x - tw * 0.5, size.y - 66.0), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1, 1, 1, 0.45))
 	# ---- ammo pips
 	if w.root:
@@ -515,7 +531,7 @@ func _draw_hud() -> void:
 				cv.draw_rect(r, Color(1, 1, 1, 0.22), false, 1.5)
 		if have == 0 and not w.busy():
 			var hint := "R  reload"
-			var tw := fb.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 18).x
+			var tw: float = _hint_w[hint]
 			cv.draw_string(fb, Vector2(x0 - tw, y0 - 40.0), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, UiKit.BAD)
 	# ---- fade from black at the start of a hunt
 	if _fade > 0.0:

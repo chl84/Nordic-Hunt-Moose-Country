@@ -12,7 +12,7 @@ uniform float fill = 0.45;     // soft light from the sky, so the shaded side ke
 
 varying vec3 lpos;             // position in the stone, in metres
 varying vec3 lnrm;
-varying vec3 wpos;
+varying vec4 haze_v;
 varying float cloud_v;              // sun let through the clouds (see atmo_cloud_sun)
 varying float spec_v;
 varying float above;           // metres above the ground line (the instance is sunk 25 % of its size)
@@ -21,8 +21,10 @@ void vertex() {
 	vec3 sc = vec3(length(MODEL_MATRIX[0].xyz), length(MODEL_MATRIX[1].xyz), length(MODEL_MATRIX[2].xyz));
 	lpos = VERTEX * sc;
 	lnrm = NORMAL;
-	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	cloud_v = atmo_cloud_sun(wpos);
+	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	cloud_v = atmo_cloud_sun(wp);
+	vec3 to_cam = wp - CAMERA_POSITION_WORLD;
+	haze_v = atmo_fogging_v(to_cam, length(to_cam), CAMERA_POSITION_WORLD.y);
 	above = (VERTEX.y - 0.25) * sc.y;
 }
 
@@ -33,7 +35,8 @@ vec3 tri(vec3 p, vec3 w) {
 
 void fragment() {
 	vec3 n = normalize(lnrm);
-	vec3 w = pow(abs(n), vec3(4.0));
+	vec3 n2 = n * n;
+	vec3 w = n2 * n2;
 	w /= w.x + w.y + w.z;
 	vec3 big = tri(lpos * 0.11, w);           // blotches a metre or so across
 	vec3 fine = tri(lpos * 1.15 + 0.31, w);   // grain and lichen, a few centimetres
@@ -63,7 +66,7 @@ void fragment() {
 	vec3 bend = (fine - 0.5) * (0.55 - 0.3 * moss) * (1.0 - 0.7 * cap);
 	vec3 wb = normalize((MODEL_MATRIX * vec4(normalize(n + bend), 0.0)).xyz);
 
-	vec4 haze = atmo_fogging(wpos, CAMERA_POSITION_WORLD);
+	vec4 haze = haze_v;
 	ALBEDO = col * atmo_keep(haze.a);
 	ROUGHNESS = mix(mix(0.82, 0.97, moss), 0.42, soaked * 0.6);
 	SPECULAR = (0.18 - 0.12 * moss + 0.15 * soaked) * (1.0 - haze.a);

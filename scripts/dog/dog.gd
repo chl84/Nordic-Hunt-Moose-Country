@@ -36,6 +36,7 @@ var active := false
 var skel: Skeleton3D
 
 var _mesh: MeshInstance3D
+var _shadow_mesh: MeshInstance3D
 var _goal := Vector3.ZERO
 var _want := 0.0
 var _turn := 4.0
@@ -82,9 +83,19 @@ func _ready() -> void:
 	_mesh = MeshInstance3D.new()
 	_mesh.mesh = DogModel.mesh()
 	_mesh.skin = skel.create_skin_from_rest_transforms()
+	# Fur shells chain 10 alpha-scissored next_pass layers; cast shadow once via a solid single-pass mesh instead.
+	_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	skel.add_child(_mesh)
 	_mesh.skeleton = _mesh.get_path_to(skel)
 	_mesh.extra_cull_margin = 1.0
+	_shadow_mesh = MeshInstance3D.new()
+	_shadow_mesh.mesh = _mesh.mesh
+	_shadow_mesh.skin = _mesh.skin
+	_shadow_mesh.material_override = DogModel.material_far()
+	_shadow_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+	skel.add_child(_shadow_mesh)
+	_shadow_mesh.skeleton = _shadow_mesh.get_path_to(skel)
+	_shadow_mesh.extra_cull_margin = 1.0
 	visible = false
 	if G.terrain and (_nav == null or _nav_seed != G.terrain.seed_v):
 		_nav_seed = G.terrain.seed_v

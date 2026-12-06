@@ -17,6 +17,10 @@ var kinds := {}
 var mat: ShaderMaterial
 var grass_mat: ShaderMaterial
 var card_mat: ShaderMaterial   ## boughs, needle clusters and leaf sprays (second surface of the big trees)
+var _shadow_mat: ShaderMaterial
+var _impostor_mat: ShaderMaterial
+var _impostor_meshes: Array = []   ## [conical spruces card, broad-crowned pine/birch card]
+var _impostor_info := {}           ## kind -> [group_idx, tile_u, float(kind_idx), y0, height]
 
 var cover_meshes := {}
 var obstacles := {}            ## Vector2i -> PackedFloat32Array [x, z, radius, top_y, kind] * n
@@ -56,6 +60,8 @@ func build(world: World) -> void:
 	card_mat = ShaderMaterial.new()
 	card_mat.shader = load("res://shaders/foliage_card.gdshader")
 	card_mat.set_shader_parameter("card_tex", FloraTextures.atlas())
+	_shadow_mat = ShaderMaterial.new()
+	_shadow_mat.shader = load("res://shaders/shadow_tree.gdshader")
 	kinds = {
 		"spruce": [FloraMeshes.spruce(0, 11, 0), FloraMeshes.spruce(1, 11, 0), 1.0, 0.25, 12.0],
 		"spruce_b": [FloraMeshes.spruce(0, 17, 1), FloraMeshes.spruce(1, 17, 1), 1.0, 0.25, 12.0],
@@ -110,18 +116,44 @@ func build(world: World) -> void:
 	for kind in big:
 		near_meshes[kind] = kinds[kind][0]
 	var pics: Dictionary = {} if G.args.has("noimpostors") else await Impostors.bake(self, big, near_meshes, FloraTextures.atlas())
+	_impostor_meshes.clear()
+	_impostor_info.clear()
 	if not pics.is_empty():
-		for kind in big:
-			var info: Dictionary = pics["kinds"][kind]
-			var im := ShaderMaterial.new()
-			im.shader = load("res://shaders/impostor.gdshader")
-			im.set_shader_parameter("atlas", pics["texture"])
-			im.set_shader_parameter("tile_u", info["tile_u"])
-			im.set_shader_parameter("tile_w", pics["tile_w"])
-			im.set_shader_parameter("lod_cut", info["cuts"])
-			var card := Impostors.card_mesh(info["y0"], info["height"], info["outline"])
-			card.surface_set_material(0, im)
-			kinds[kind][1] = card
+		var atlas_tex: Texture2D = pics["texture"]
+		var all_cuts := PackedFloat32Array()
+		all_cuts.resize(60)
+		all_cuts.fill(0.5)
+		for ki in big.size():
+			var kind: String = big[ki]
+			var cuts: PackedFloat32Array = pics["kinds"][kind]["cuts"]
+			for l in mini(cuts.size(), 12):
+				all_cuts[ki * 12 + l] = cuts[l]
+		_impostor_mat = ShaderMaterial.new()
+		_impostor_mat.shader = load("res://shaders/impostor.gdshader")
+		_impostor_mat.set_shader_parameter("atlas", atlas_tex)
+		_impostor_mat.set_shader_parameter("atlas_size", Vector2(atlas_tex.get_width(), atlas_tex.get_height()))
+		_impostor_mat.set_shader_parameter("tile_w", pics["tile_w"])
+		_impostor_mat.set_shader_parameter("lod_cut", all_cuts)
+		# Batch distant impostors into two silhouette classes per chunk (spruces vs pine+birch)
+		# while keeping tight outlines and exact per-species mip cut-offs via INSTANCE_CUSTOM.
+		var groups := [["spruce", "spruce_b", "spruce_c"], ["pine", "birch"]]
+		for gi in groups.size():
+			var merged := PackedFloat32Array()
+			for kind in groups[gi]:
+				var ol: PackedFloat32Array = pics["kinds"][kind]["outline"]
+				if merged.is_empty():
+					merged = ol.duplicate()
+				else:
+					for r in mini(merged.size(), ol.size()):
+						merged[r] = maxf(merged[r], ol[r])
+			var card := Impostors.card_mesh(0.0, 1.0, merged)
+			card.surface_set_material(0, _impostor_mat)
+			_impostor_meshes.append(card)
+			for kind in groups[gi]:
+				var ki := big.find(kind)
+				var info: Dictionary = pics["kinds"][kind]
+				_impostor_info[kind] = [gi, float(info["tile_u"]), float(ki), float(info["y0"]), float(info["height"])]
+				kinds[kind][1] = card
 	elif G.test_mode != "":
 		print("[flora] no pictures of distant trees: using the plain models")
 	cover_meshes = {
@@ -130,11 +162,17 @@ func build(world: World) -> void:
 		"shrub": FloraMeshes.shrub(),
 		"reed": FloraMeshes.reed(),
 	}
+	var super_single := {}   # Vector2i(cx>>1, cz>>1) -> { kind -> Array[[Transform3D, Color]] }
 	for cz in GRID:
 		for cx in GRID:
-			_build_chunk(cx, cz)
+			_build_chunk(cx, cz, super_single)
 		world.progress.emit(0.62 + 0.33 * (cz + 1) / GRID, "Planting spruce and birch")
 		await get_tree().process_frame
+	for skey in super_single:
+		var scenter := Vector3((skey.x + 0.5) * CHUNK * 2.0 - TerrainData.HALF, 0.0, (skey.y + 0.5) * CHUNK * 2.0 - TerrainData.HALF)
+		var skinds: Dictionary = super_single[skey]
+		for kind in skinds:
+			_spawn_multimesh(kind, skinds[kind], scenter, true, true, CHUNK * 2.0)
 	_bake_litter()
 	Settings.changed.connect(_apply_settings)
 	_apply_settings()
@@ -152,7 +190,8 @@ func _apply_settings() -> void:
 		m.visibility_range_begin_margin = 6.0
 		m.visibility_range_end = maxf(view * float(m.get_meta("range", 1.0)), lod + 20.0)
 	for e in _single:
-		e[0].visibility_range_end = maxf(view * e[1], 70.0)
+		# +32 m compensates for 128 m super-chunk centre offset so visibility never shrinks.
+		e[0].visibility_range_end = maxf(view * e[1], 70.0) + 32.0
 	var sh: int = clampi(int(Settings.get_v("shadows")), 0, 3)
 	if _world and _world.terrain_mat:
 		# beyond the sun's shadow map the ground stands in for the trees' shadows itself
@@ -177,10 +216,12 @@ func _apply_settings() -> void:
 			_free_cover(key)
 
 # ------------------------------------------------------------------ trees
-func _build_chunk(cx: int, cz: int) -> void:
+func _build_chunk(cx: int, cz: int, super_single: Dictionary = {}) -> void:
 	var x0 := cx * CHUNK - TerrainData.HALF
 	var z0 := cz * CHUNK - TerrainData.HALF
 	var center := Vector3(x0 + CHUNK * 0.5, 0.0, z0 + CHUNK * 0.5)
+	var skey := Vector2i(cx >> 1, cz >> 1)
+	var scenter := Vector3((skey.x + 0.5) * CHUNK * 2.0 - TerrainData.HALF, 0.0, (skey.y + 0.5) * CHUNK * 2.0 - TerrainData.HALF)
 	var lists := {}
 	var per := int(CHUNK / SPACING)
 	for j in per:
@@ -267,15 +308,25 @@ func _build_chunk(cx: int, cz: int) -> void:
 				var lx := gn.cross(lf).normalized()
 				basis = Basis(lx, gn, lf).scaled(Vector3(scale, sy, scale))
 				sink = 0.12 * scale
-			var t := Transform3D(basis, Vector3(x, h - sink, z) - center)
+			var info: Array = kinds[kind]
+			var single_kind: bool = info[1] == null
+			var t := Transform3D(basis, Vector3(x, h - sink, z) - (scenter if single_kind else center))
 			var b := 0.84 + G.hash2(gx, gz, 10) * 0.30
 			var tint := Color(b, b * (0.95 + G.hash2(gx, gz, 11) * 0.1), b * 0.96)
 			if kind == "birch":
 				var w := G.hash2(gx, gz, 12)
 				tint = Color(b, b * lerpf(0.86, 1.06, w), b * lerpf(0.8, 1.0, w))
-			if not lists.has(kind):
-				lists[kind] = []
-			lists[kind].append([t, tint])
+			if single_kind:
+				if not super_single.has(skey):
+					super_single[skey] = {}
+				var skinds: Dictionary = super_single[skey]
+				if not skinds.has(kind):
+					skinds[kind] = []
+				skinds[kind].append([t, tint])
+			else:
+				if not lists.has(kind):
+					lists[kind] = []
+				lists[kind].append([t, tint])
 			if CROWN.has(kind):
 				_splat_litter(x, z, CROWN[kind][0] * scale, CROWN[kind][1])
 			if kind == "birch":
@@ -285,13 +336,28 @@ func _build_chunk(cx: int, cz: int) -> void:
 				var arr: PackedFloat32Array = birch_crowns[cell]
 				arr.append_array(PackedFloat32Array([x, h + 6.0 * sy, z, 1.7 * scale]))
 				birch_crowns[cell] = arr
-			var info: Array = kinds[kind]
 			if info[3] > 0.0:
 				_add_obstacle(x, z, info[3] * obs_r, h + info[4] * obs_sy - sink, 1.0 if kind == "rock" else 0.0)
 				if kind != "rock":
 					tree_count += 1
+	var far_groups: Array = [[], []]
+	var spruce_sh: Array = []   # [transform, xz_scale] merging spruce + spruce_b shadows
 	for kind in lists:
-		_spawn_multimesh(kind, lists[kind], center)
+		var items: Array = lists[kind]
+		var batched_far: bool = _impostor_info.has(kind)
+		var merged_sh: bool = kind == "spruce" or kind == "spruce_b"
+		_spawn_multimesh(kind, items, center, not batched_far, not merged_sh)
+		if batched_far:
+			var g_info: Array = _impostor_info[kind]
+			far_groups[int(g_info[0])].append([items, g_info])
+		if merged_sh:
+			var xz_s := 0.8 if kind == "spruce_b" else 1.0
+			spruce_sh.append([items, xz_s])
+	for gi in far_groups.size():
+		if not far_groups[gi].is_empty():
+			_spawn_far_impostors(gi, far_groups[gi], center)
+	if not spruce_sh.is_empty():
+		_spawn_shadow_batch(_shadow_meshes["spruce"], spruce_sh, center)
 
 ## Birch crowns within `radius` of `p`: [x, y, z, crown radius] * n.
 func birches_near(p: Vector3, radius: float) -> PackedFloat32Array:
@@ -351,7 +417,7 @@ func _bake_litter() -> void:
 		_world.water_mat.set_shader_parameter("litter_tex", tex)      # the lakes mirror the shores' trees
 	_litter = PackedFloat32Array()
 
-func _spawn_multimesh(kind: String, items: Array, center: Vector3) -> void:
+func _spawn_multimesh(kind: String, items: Array, center: Vector3, spawn_far := true, spawn_shadow := true, span := CHUNK) -> void:
 	var info: Array = kinds[kind]
 	var count := items.size()
 	var buf := PackedFloat32Array()
@@ -380,8 +446,10 @@ func _spawn_multimesh(kind: String, items: Array, center: Vector3) -> void:
 		buf[o + 15] = 1.0
 		y_min = minf(y_min, t.origin.y)
 		y_max = maxf(y_max, t.origin.y)
-	var aabb := AABB(Vector3(-CHUNK * 0.5 - 4.0, y_min - 2.0, -CHUNK * 0.5 - 4.0), Vector3(CHUNK + 8.0, y_max - y_min + 22.0, CHUNK + 8.0))
+	var aabb := AABB(Vector3(-span * 0.5 - 4.0, y_min - 2.0, -span * 0.5 - 4.0), Vector3(span + 8.0, y_max - y_min + 22.0, span + 8.0))
 	for lod in 2:
+		if lod == 1 and not spawn_far:
+			continue
 		var mesh: Mesh = info[lod]
 		if mesh == null:
 			continue
@@ -411,22 +479,112 @@ func _spawn_multimesh(kind: String, items: Array, center: Vector3) -> void:
 			_far.append(mmi)
 			if kind == "rock":
 				mmi.set_meta("range", info[2])     # boulders fade out sooner than trees
-	if _shadow_meshes.has(kind):
-		var smm := MultiMesh.new()
-		smm.transform_format = MultiMesh.TRANSFORM_3D
-		smm.use_colors = true
-		smm.mesh = _shadow_meshes[kind]
-		smm.instance_count = count
-		smm.buffer = buf
-		var caster := MultiMeshInstance3D.new()
-		caster.multimesh = smm
-		caster.material_override = mat
-		caster.position = center
-		caster.custom_aabb = aabb
-		caster.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-		caster.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
-		add_child(caster)
-		_shadow.append(caster)
+	if spawn_shadow and _shadow_meshes.has(kind):
+		_spawn_shadow_batch(_shadow_meshes[kind], [[items, 1.0]], center)
+
+func _spawn_far_impostors(group_idx: int, batches: Array, center: Vector3) -> void:
+	var total := 0
+	for b in batches:
+		total += (b[0] as Array).size()
+	var buf := PackedFloat32Array()
+	buf.resize(total * 20)
+	var y_min := INF
+	var y_max := -INF
+	var idx := 0
+	for b in batches:
+		var items: Array = b[0]
+		var g_info: Array = b[1]
+		var tu: float = g_info[1]
+		var ki: float = g_info[2]
+		var y0: float = g_info[3]
+		var h_sp: float = g_info[4]
+		for item in items:
+			var t: Transform3D = item[0]
+			var col: Color = item[1]
+			var o := idx * 20
+			buf[o] = t.basis.x.x
+			buf[o + 1] = t.basis.y.x
+			buf[o + 2] = t.basis.z.x
+			buf[o + 3] = t.origin.x
+			buf[o + 4] = t.basis.x.y
+			buf[o + 5] = t.basis.y.y
+			buf[o + 6] = t.basis.z.y
+			buf[o + 7] = t.origin.y
+			buf[o + 8] = t.basis.x.z
+			buf[o + 9] = t.basis.y.z
+			buf[o + 10] = t.basis.z.z
+			buf[o + 11] = t.origin.z
+			buf[o + 12] = col.r
+			buf[o + 13] = col.g
+			buf[o + 14] = col.b
+			buf[o + 15] = 1.0
+			buf[o + 16] = tu
+			buf[o + 17] = ki
+			buf[o + 18] = y0
+			buf[o + 19] = h_sp
+			y_min = minf(y_min, t.origin.y)
+			y_max = maxf(y_max, t.origin.y)
+			idx += 1
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.use_custom_data = true
+	mm.mesh = _impostor_meshes[group_idx]
+	mm.instance_count = total
+	mm.buffer = buf
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.position = center
+	mmi.custom_aabb = AABB(Vector3(-CHUNK * 0.5 - 4.0, y_min - 2.0, -CHUNK * 0.5 - 4.0), Vector3(CHUNK + 8.0, y_max - y_min + 22.0, CHUNK + 8.0))
+	mmi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	mmi.set_meta("stand_in", true)
+	add_child(mmi)
+	_far.append(mmi)
+
+func _spawn_shadow_batch(mesh: Mesh, batches: Array, center: Vector3) -> void:
+	var total := 0
+	for b in batches:
+		total += (b[0] as Array).size()
+	var buf := PackedFloat32Array()
+	buf.resize(total * 12)
+	var y_min := INF
+	var y_max := -INF
+	var idx := 0
+	for b in batches:
+		var items: Array = b[0]
+		var xz_s: float = b[1]
+		for item in items:
+			var t: Transform3D = item[0]
+			var o := idx * 12
+			buf[o] = t.basis.x.x * xz_s
+			buf[o + 1] = t.basis.y.x
+			buf[o + 2] = t.basis.z.x * xz_s
+			buf[o + 3] = t.origin.x
+			buf[o + 4] = t.basis.x.y * xz_s
+			buf[o + 5] = t.basis.y.y
+			buf[o + 6] = t.basis.z.y * xz_s
+			buf[o + 7] = t.origin.y
+			buf[o + 8] = t.basis.x.z * xz_s
+			buf[o + 9] = t.basis.y.z
+			buf[o + 10] = t.basis.z.z * xz_s
+			buf[o + 11] = t.origin.z
+			y_min = minf(y_min, t.origin.y)
+			y_max = maxf(y_max, t.origin.y)
+			idx += 1
+	var smm := MultiMesh.new()
+	smm.transform_format = MultiMesh.TRANSFORM_3D
+	smm.mesh = mesh
+	smm.instance_count = total
+	smm.buffer = buf
+	var caster := MultiMeshInstance3D.new()
+	caster.multimesh = smm
+	caster.material_override = _shadow_mat
+	caster.position = center
+	caster.custom_aabb = AABB(Vector3(-CHUNK * 0.5 - 4.0, y_min - 2.0, -CHUNK * 0.5 - 4.0), Vector3(CHUNK + 8.0, y_max - y_min + 22.0, CHUNK + 8.0))
+	caster.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	caster.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+	add_child(caster)
+	_shadow.append(caster)
 
 # -------------------------------------------------------------- obstacles
 func _add_obstacle(x: float, z: float, radius: float, top_y: float, kind: float) -> void:
@@ -652,12 +810,27 @@ func _build_cover(key: Vector2i) -> void:
 	var x0 := key.x * COVER_CELL
 	var z0 := key.y * COVER_CELL
 	var center := Vector3(x0 + COVER_CELL * 0.5, 0.0, z0 + COVER_CELL * 0.5)
-	var bufs := {"grass": PackedFloat32Array(), "fern": PackedFloat32Array(), "shrub": PackedFloat32Array(), "reed": PackedFloat32Array()}
 	var step := 0.8
 	var per := int(COVER_CELL / step)
+	var cap := per * per * 16
+	# Keep each PackedFloat32Array in its own local variable during population (refcount == 1)
+	# so writes happen in-place with zero copy-on-write reallocations.
+	var b0 := PackedFloat32Array()
+	var b1 := PackedFloat32Array()
+	var b2 := PackedFloat32Array()
+	var b3 := PackedFloat32Array()
+	b0.resize(cap)
+	b1.resize(cap)
+	b2.resize(cap)
+	b3.resize(cap)
+	var n0 := 0
+	var n1 := 0
+	var n2 := 0
+	var n3 := 0
 	var y_min := INF
 	var y_max := -INF
 	var st: Structures = G.world.structures if G.world else null
+	var inv_dens := 1.0 / maxf(_cover_density, 0.01)
 	for j in per:
 		for i in per:
 			var gx := key.x * per + i
@@ -674,14 +847,14 @@ func _build_cover(key: Vector2i) -> void:
 			var roll := G.hash2(gx, gz, 23)
 			if roll > _cover_density:
 				continue
-			roll /= maxf(_cover_density, 0.01)
+			roll *= inv_dens
 			var f := data.forest_at(x, z)
-			var kind := ""
+			var ki := -1
 			var s := 0.8 + G.hash2(gx, gz, 24) * 0.7
 			var col := Color.WHITE
 			if h < 0.3:
 				if roll < 0.5:
-					kind = "reed"
+					ki = 3
 					col = Color(0.42, 0.44, 0.17).lerp(Color(0.58, 0.47, 0.2), G.hash2(gx, gz, 25))
 			else:
 				var sl := data.slope(x, z)
@@ -693,51 +866,81 @@ func _build_cover(key: Vector2i) -> void:
 				var p_fern := 0.07 * smoothstep(0.3, 0.7, f)
 				var p_shrub := 0.06 + 0.2 * f + 0.2 * smoothstep(0.6, 0.8, patch) * (1.0 - wet)
 				if roll < p_grass:
-					kind = "grass"
+					ki = 0
 					var g := data.ground_color(x, z)
 					var gv := 0.85 + G.hash2(gx, gz, 25) * 0.35
 					col = Color((g.r * 1.5 + 0.05) * gv, (g.g * 1.5 + 0.05) * gv, (g.b * 1.3 + 0.02) * gv)
 					s *= 1.0 + wet * 0.6
 				elif roll < p_grass + p_fern:
-					kind = "fern"
+					ki = 1
 					col = Color(0.36, 0.27, 0.09).lerp(Color(0.17, 0.25, 0.07), G.hash2(gx, gz, 25))
 					s *= 0.9
 				elif roll < p_grass + p_fern + p_shrub:
-					kind = "shrub"
+					ki = 2
 					col = Color(0.40, 0.09, 0.07).lerp(Color(0.15, 0.24, 0.07), G.hash2(gx, gz, 25))
 					if patch > 0.7:
 						col = col.lerp(Color(0.30, 0.13, 0.22), 0.5)
 					s *= 0.95
-			if kind == "":
+			if ki < 0:
 				continue
 			var yaw := G.hash2(gx, gz, 26) * TAU
 			var cs := cos(yaw) * s
 			var sn := sin(yaw) * s
-			var buf: PackedFloat32Array = bufs[kind]
-			buf.append_array(PackedFloat32Array([
-				cs, 0.0, sn, x - center.x,
-				0.0, s * (0.85 + G.hash2(gx, gz, 27) * 0.4), 0.0, h,
-				-sn, 0.0, cs, z - center.z,
-				col.r, col.g, col.b, 1.0]))
-			bufs[kind] = buf
+			var sy := s * (0.85 + G.hash2(gx, gz, 27) * 0.4)
+			var lx := x - center.x
+			var lz := z - center.z
+			var o: int
+			match ki:
+				0:
+					o = n0 * 16
+					n0 += 1
+					b0[o] = cs; b0[o + 1] = 0.0; b0[o + 2] = sn; b0[o + 3] = lx
+					b0[o + 4] = 0.0; b0[o + 5] = sy; b0[o + 6] = 0.0; b0[o + 7] = h
+					b0[o + 8] = -sn; b0[o + 9] = 0.0; b0[o + 10] = cs; b0[o + 11] = lz
+					b0[o + 12] = col.r; b0[o + 13] = col.g; b0[o + 14] = col.b; b0[o + 15] = 1.0
+				1:
+					o = n1 * 16
+					n1 += 1
+					b1[o] = cs; b1[o + 1] = 0.0; b1[o + 2] = sn; b1[o + 3] = lx
+					b1[o + 4] = 0.0; b1[o + 5] = sy; b1[o + 6] = 0.0; b1[o + 7] = h
+					b1[o + 8] = -sn; b1[o + 9] = 0.0; b1[o + 10] = cs; b1[o + 11] = lz
+					b1[o + 12] = col.r; b1[o + 13] = col.g; b1[o + 14] = col.b; b1[o + 15] = 1.0
+				2:
+					o = n2 * 16
+					n2 += 1
+					b2[o] = cs; b2[o + 1] = 0.0; b2[o + 2] = sn; b2[o + 3] = lx
+					b2[o + 4] = 0.0; b2[o + 5] = sy; b2[o + 6] = 0.0; b2[o + 7] = h
+					b2[o + 8] = -sn; b2[o + 9] = 0.0; b2[o + 10] = cs; b2[o + 11] = lz
+					b2[o + 12] = col.r; b2[o + 13] = col.g; b2[o + 14] = col.b; b2[o + 15] = 1.0
+				3:
+					o = n3 * 16
+					n3 += 1
+					b3[o] = cs; b3[o + 1] = 0.0; b3[o + 2] = sn; b3[o + 3] = lx
+					b3[o + 4] = 0.0; b3[o + 5] = sy; b3[o + 6] = 0.0; b3[o + 7] = h
+					b3[o + 8] = -sn; b3[o + 9] = 0.0; b3[o + 10] = cs; b3[o + 11] = lz
+					b3[o + 12] = col.r; b3[o + 13] = col.g; b3[o + 14] = col.b; b3[o + 15] = 1.0
 			y_min = minf(y_min, h)
 			y_max = maxf(y_max, h)
 	var nodes: Array = []
-	for kind in bufs:
-		var buf: PackedFloat32Array = bufs[kind]
-		if buf.is_empty():
+	var cover_aabb := AABB(Vector3(-COVER_CELL * 0.5 - 1.0, y_min - 1.0, -COVER_CELL * 0.5 - 1.0), Vector3(COVER_CELL + 2.0, y_max - y_min + 4.0, COVER_CELL + 2.0))
+	var spec := [["grass", b0, n0], ["fern", b1, n1], ["shrub", b2, n2], ["reed", b3, n3]]
+	for entry in spec:
+		var cnt: int = entry[2]
+		if cnt == 0:
 			continue
+		var buf: PackedFloat32Array = entry[1]
+		buf.resize(cnt * 16)
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
 		mm.use_colors = true
-		mm.mesh = cover_meshes[kind]
-		mm.instance_count = buf.size() / 16
+		mm.mesh = cover_meshes[entry[0]]
+		mm.instance_count = cnt
 		mm.buffer = buf
 		var mmi := MultiMeshInstance3D.new()
 		mmi.multimesh = mm
 		mmi.material_override = grass_mat
 		mmi.position = center
-		mmi.custom_aabb = AABB(Vector3(-COVER_CELL * 0.5 - 1.0, y_min - 1.0, -COVER_CELL * 0.5 - 1.0), Vector3(COVER_CELL + 2.0, y_max - y_min + 4.0, COVER_CELL + 2.0))
+		mmi.custom_aabb = cover_aabb
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mmi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 		add_child(mmi)

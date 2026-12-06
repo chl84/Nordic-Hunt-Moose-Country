@@ -7,7 +7,7 @@ global uniform vec3 atmo_sun_col;   // sun colour x energy
 global uniform vec3 atmo_top;       // sky at the zenith
 global uniform vec3 atmo_horizon;   // sky at the horizon
 global uniform vec4 atmo_haze;      // rgb = haze colour, a = strength of the haze band low in the sky
-global uniform vec4 atmo_fog;       // x = haze density at lake level (1/m), y = scale height (m), z = sun glow
+global uniform vec4 atmo_fog;       // x = haze density at lake level (1/m), y = scale height (m), z = sun glow, w = exp(-max(cam.y, 0) / y)
 global uniform vec4 atmo_cloud;     // xy = drift of the cloud shadows, z = share of the sun a cloud takes, w = sun let through over the camera
 global uniform vec4 atmo_wind;      // xy = the way the wind blows (unit), z = how hard (1 = moderate breeze), w = m/s (Wind)
 global uniform vec4 atmo_weather;   // x = wet ground, y = snow lying, z = rain falling, w = snow falling, all 0..1 (Weather)
@@ -19,7 +19,8 @@ vec3 atmo_sky(vec3 dir) {
 	float t = pow(y, 0.45);
 	vec3 col = mix(atmo_horizon, atmo_top, t);
 	float sd = max(dot(dir, atmo_sun_dir), 0.0);
-	col += atmo_sun_col * (pow(sd, 6.0) * atmo_fog.z * (1.0 - t * 0.75));
+	float sd2 = sd * sd;
+	col += atmo_sun_col * (sd2 * sd2 * sd2 * atmo_fog.z * (1.0 - t * 0.75));
 	col = mix(col, atmo_haze.rgb, atmo_haze.a * (1.0 - smoothstep(0.0, 0.45, y)));
 	return col;
 }
@@ -40,16 +41,19 @@ vec3 atmo_emit(vec4 haze, vec3 extra_lin) {
 
 // rgb = the colour distance fades to, a = how much of it. The haze thins with
 // altitude, so peaks stand clear of the mist that fills the valley.
-vec4 atmo_fogging(vec3 wpos, vec3 cam) {
-	vec3 v = wpos - cam;
-	float dist = length(v);
+vec4 atmo_fogging_v(vec3 v, float dist, float cam_y) {
 	vec3 dir = v / max(dist, 0.001);
 	float sy = max(atmo_fog.y, 1.0);
 	float k = clamp(v.y / sy, -3.0, 30.0);
 	float avg = abs(k) < 0.01 ? 1.0 : (1.0 - exp(-k)) / k;
-	avg *= exp(-max(cam.y, 0.0) / sy);
-	float amount = 1.0 - exp(-atmo_fog.x * dist * avg);
+	float cam_scale = atmo_fog.w > 0.0 ? atmo_fog.w : exp(-max(cam_y, 0.0) / sy);
+	float amount = 1.0 - exp(-atmo_fog.x * dist * avg * cam_scale);
 	return vec4(atmo_sky(dir), amount);
+}
+
+vec4 atmo_fogging(vec3 wpos, vec3 cam) {
+	vec3 v = wpos - cam;
+	return atmo_fogging_v(v, length(v), cam.y);
 }
 
 // Sunlight let through the clouds at world point `p`, relative to what reaches the
@@ -57,6 +61,9 @@ vec4 atmo_fogging(vec3 wpos, vec3 cam) {
 // plain materials (the moose, the rifle) are right where they matter; shaders that call
 // this correct it everywhere else. SkySystem.cloud_sun_at() does the same sums on the CPU.
 float atmo_cloud_sun(vec3 p) {
+	if (atmo_cloud.z <= 0.001) {
+		return 1.0;
+	}
 	vec3 s = atmo_sun_dir;
 	vec2 q = p.xz + s.xz / max(s.y, 0.2) * (400.0 - p.y);     // up the sun's ray to the cloud deck
 	// (fract: a global texture is sampled without wrapping, whatever its hint says)
@@ -85,8 +92,20 @@ float atmo_schlick(float u) {
 // so the clouds can dim the sun. `radiance` is LIGHT_COLOR * ATTENUATION (* clouds).
 void atmo_light(vec3 N, vec3 L, vec3 V, vec3 radiance, float rough, float metal, float spec,
 		vec3 albedo, float spec_amount, int mode, bool with_spec, inout vec3 dl, inout vec3 sl) {
+	if (dot(radiance, radiance) <= 1e-10) {
+		return;
+	}
 	float NdotL = dot(N, L);
 	float cNdotL = max(NdotL, 0.0);
+	if (mode != 2 && cNdotL <= 0.0) {
+		return;
+	}
+	if (mode == 0 && !with_spec) {
+		if (metal < 1.0) {
+			dl += radiance * (cNdotL * (1.0 / PI));
+		}
+		return;
+	}
 	float cNdotV = max(dot(N, V), 1e-4);
 	vec3 h_sum = V + L;
 	float h_len = length(h_sum);
@@ -104,7 +123,7 @@ void atmo_light(vec3 N, vec3 L, vec3 V, vec3 radiance, float rough, float metal,
 		}
 		dl += radiance * d;
 	}
-	if (with_spec && rough > 0.0) {
+	if (with_spec && rough > 0.0 && cNdotL > 0.0) {
 		float cNdotH = clamp(dot(N, H), 0.0, 1.0);
 		float a = rough * rough;
 		float am = cNdotH * a;
