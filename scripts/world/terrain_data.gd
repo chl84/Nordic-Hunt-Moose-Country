@@ -8,7 +8,7 @@ const HALF := 512.0
 const N := 513              ## grid samples per side
 const CELL := 2.0           ## metres between samples
 const PLAY_RADIUS := 425.0
-const VERSION := 8
+const VERSION := 9
 const HOME := 1905          ## Moose Country, the valley every hunter starts in
 
 const NAME_A := ["Elg", "Bjørn", "Ulv", "Rev", "Gaupe", "Tiur", "Orre", "Ørne", "Gran", "Furu", "Bjørke", "Myr",
@@ -43,6 +43,9 @@ var n_detail := FastNoiseLite.new()
 var n_ridge := FastNoiseLite.new()
 var n_warp := FastNoiseLite.new()
 var n_mtn := FastNoiseLite.new()
+var n_mtn_warp := FastNoiseLite.new()
+var n_mtn_macro := FastNoiseLite.new()
+var n_mtn_spur := FastNoiseLite.new()
 var n_forest := FastNoiseLite.new()
 var n_species := FastNoiseLite.new()
 var n_patch := FastNoiseLite.new()
@@ -53,7 +56,13 @@ func _init(p_seed := HOME) -> void:
 	_noise(n_detail, 1, 0.021, 3)
 	_noise(n_ridge, 2, 0.0046, 2)
 	_noise(n_warp, 3, 0.008, 2)
-	_noise(n_mtn, 4, 0.0017, 5)
+	_noise(n_mtn, 4, 0.00095, 3)
+	n_mtn.fractal_gain = 0.48
+	_noise(n_mtn_warp, 8, 0.00052, 2)
+	_noise(n_mtn_macro, 9, 0.00058, 3)
+	n_mtn_macro.fractal_gain = 0.45
+	_noise(n_mtn_spur, 10, 0.0021, 3)
+	n_mtn_spur.fractal_gain = 0.48
 	_noise(n_forest, 5, 0.0068, 3)
 	_noise(n_species, 6, 0.0042, 2)
 	_noise(n_patch, 7, 0.03, 2)
@@ -165,15 +174,67 @@ func height_fn(x: float, z: float) -> float:
 			var k := 1.0 - smoothstep(0.62, 1.7, d)
 			var floor_h: float = -L[4] * (1.0 - smoothstep(0.0, 0.95, d)) + 1.1 * smoothstep(0.85, 1.5, d)
 			h = lerpf(h, floor_h, k)
-	# mountains ring the valley
+	# mountains ring the valley: broad glaciated Nordic massifs, sweeping U-shaped
+	# passes and asymmetric alpine ridges rising in layered depth past the valley rim
 	var r := sqrt(x * x + z * z)
 	if r > 360.0:
-		var m := smoothstep(400.0, 1050.0, r)
-		var mn := n_mtn.get_noise_2d(x, z)
-		var rm := 1.0 - absf(mn)
-		h += m * (46.0 + 360.0 * m * rm * rm + 70.0 * (mn * 0.5 + 0.5))
 		h += smoothstep(360.0, 470.0, r) * 9.0
+		if r > 400.0:
+			h += _mountain_height(x, z, r)
 	return h
+
+## Smooth hyperbolic ridge (0..1) without C0 knife-edge cusps or pinched needles.
+static func _smooth_ridge(v: float, k: float) -> float:
+	var sk := sqrt(k)
+	return clampf(1.0 - (sqrt(v * v + k) - sk) / (0.84 - sk), 0.0, 1.0)
+
+## Layered Nordic mountain massifs outside the playable valley rim (r > 400 m).
+func _mountain_height(x: float, z: float, r: float) -> float:
+	# Macro domain warp bends mountain chains and glacial troughs organically
+	var wmx := x + n_mtn_warp.get_noise_2d(x, z) * 235.0
+	var wmz := z + n_mtn_warp.get_noise_2d(x + 1370.0, z - 890.0) * 235.0
+
+	# Large-scale massif envelope and sweeping radial glacial passes (3-5 broad saddles)
+	var macro := n_mtn_macro.get_noise_2d(wmx, wmz)
+	var massif := smoothstep(-0.55, 0.55, macro)
+	var dir_scale := 850.0 / r
+	var pass_n := n_mtn_macro.get_noise_2d(wmx * dir_scale + 3100.0, wmz * dir_scale - 2400.0)
+	var pass_f := lerpf(0.22, 1.0, smoothstep(-0.48, 0.26, pass_n))
+
+	# Broad glacial body + crisper asymmetric primary ridge spine (smooth apex, no C0 needles)
+	var m1 := n_mtn.get_noise_2d(wmx, wmz)
+	var dome := smoothstep(-0.65, 0.68, m1)
+	var ridge1 := _smooth_ridge(m1 + 0.12, 0.034)
+	var body := dome * 0.36 + ridge1 * 0.64
+
+	# Rotated, elevation-sheared secondary spurs & cirque walls (stoss-and-lee asymmetry)
+	var shear := ridge1 * 130.0
+	var sx := (0.8 * wmx - 0.6 * wmz) + shear * 0.85
+	var sz := (0.6 * wmx + 0.8 * wmz) - shear * 0.55
+	var ridge2 := _smooth_ridge(n_mtn_spur.get_noise_2d(sx, sz), 0.026)
+	var crag := _smooth_ridge(n_ridge.get_noise_2d(sx * 0.72, sz * 0.72), 0.055)
+
+	# Three radial depth layers: craggy foothills -> commanding massifs -> distant alpine range
+	var near_m := smoothstep(400.0, 1020.0, r)
+	var main_m := smoothstep(560.0, 1500.0, r)
+	var far_m := smoothstep(1180.0, 2120.0, r)
+
+	var massif_env := lerpf(0.28, 1.0, massif)
+	var pass_env := lerpf(pass_f, 1.0, far_m * 0.66)
+	var amp := massif_env * pass_env
+
+	# Foothills get structured bedrock spurs so inner slopes read as glaciated ridges, not smooth pillows
+	var mh := near_m * (28.0 + (74.0 * body + 46.0 * ridge2 * (0.35 + 0.65 * body)) * lerpf(0.45, 1.0, pass_f))
+	mh += main_m * (34.0 + 320.0 * amp * (body * 0.68 + body * body * 0.32))
+	# Multifractal weighting: sweeping U-shaped valleys below, rocky buttresses & sub-peaks aloft
+	mh += main_m * amp * (0.22 + 0.78 * body) * ridge2 * 132.0
+	# Upper-flank glacial cirque carving & rocky ribs (negative in troughs, bold on ribs)
+	mh += main_m * smoothstep(0.18, 0.82, body * amp) * (crag * 52.0 - 10.0)
+	# Distant peaks rise behind passes for multi-layered aerial perspective
+	mh += far_m * massif_env * (58.0 + 165.0 * (body * 0.62 + ridge2 * 0.38))
+	if mh > 520.0:
+		mh = 520.0 + (mh - 520.0) * 0.45
+	return mh
 
 func alloc() -> void:
 	heights.resize(N * N)

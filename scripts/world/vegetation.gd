@@ -18,6 +18,7 @@ var mat: ShaderMaterial
 var grass_mat: ShaderMaterial
 var card_mat: ShaderMaterial   ## boughs, needle clusters and leaf sprays (second surface of the big trees)
 var _shadow_mat: ShaderMaterial
+var _shadow_card_mat: ShaderMaterial
 var _impostor_mat: ShaderMaterial
 var _impostor_meshes: Array = []   ## [conical spruces card, broad-crowned pine/birch card]
 var _impostor_info := {}           ## kind -> [group_idx, tile_u, float(kind_idx), y0, height]
@@ -27,8 +28,10 @@ var obstacles := {}            ## Vector2i -> PackedFloat32Array [x, z, radius, 
 var tree_count := 0
 var _near: Array = []          ## [MultiMeshInstance3D]
 var _far: Array = []
-var _shadow: Array = []        ## plain stand-ins that only cast the big trees' shadows
+var _shadow: Array = []        ## distant stand-ins that cast big trees' shadows past near_sh_dist
+var _shadow_near: Array = []   ## lean real-foliage shadow casters within near_sh_dist
 var _shadow_meshes := {}
+var _shadow_near_meshes := {}
 var _single: Array = []        ## [mmi, range scale]
 var _cover := {}               ## Vector2i -> Array[MultiMeshInstance3D]
 var _cover_timer := 0.0
@@ -62,6 +65,9 @@ func build(world: World) -> void:
 	card_mat.set_shader_parameter("card_tex", FloraTextures.atlas())
 	_shadow_mat = ShaderMaterial.new()
 	_shadow_mat.shader = load("res://shaders/shadow_tree.gdshader")
+	_shadow_card_mat = ShaderMaterial.new()
+	_shadow_card_mat.shader = load("res://shaders/shadow_card.gdshader")
+	_shadow_card_mat.set_shader_parameter("card_tex", FloraTextures.atlas())
 	kinds = {
 		"spruce": [FloraMeshes.spruce(0, 11, 0), FloraMeshes.spruce(1, 11, 0), 1.0, 0.25, 12.0],
 		"spruce_b": [FloraMeshes.spruce(0, 17, 1), FloraMeshes.spruce(1, 17, 1), 1.0, 0.25, 12.0],
@@ -108,8 +114,12 @@ func build(world: World) -> void:
 		near.surface_set_material(0, wood_mats.get(kind, mat))
 		if near.get_surface_count() > 1:
 			near.surface_set_material(1, card_mat)
-		# shadows are cast by the plain model: solid, a tenth of the triangles, nothing to cut out
+		# distant shadows use the plain solid stand-in; close shadows use a lean shadow-only
+		# copy of the real tree mesh (dappled boughs/leaves, zero fog/cloud/bark work).
 		_shadow_meshes[kind] = kinds[kind][1]
+		_shadow_near_meshes[kind] = _make_shadow_near_mesh(near)
+	for sk in ["sapling", "bush", "bush_b", "log"]:
+		_shadow_near_meshes[sk] = _make_shadow_near_mesh(kinds[sk][0])
 	# distant trees: one card each, showing a picture of the full model
 	var big: Array = BIG
 	var near_meshes := {}
@@ -197,15 +207,28 @@ func _apply_settings() -> void:
 		# beyond the sun's shadow map the ground stands in for the trees' shadows itself
 		_world.terrain_mat.set_shader_parameter("shadow_reach", [1.0, 55.0, 95.0, 160.0][sh])
 	var shadows: bool = sh > 0 and not G.args.has("noshadowtrees")
+	# Real dappled foliage shadows on matching 64 m chunks within near_sh_dist (margin = 0
+	# guarantees an exact gap-free handoff to solid stand-ins beyond near_sh_dist).
+	var real_near: bool = shadows and sh >= 2
+	var near_sh_dist := minf(22.0 if sh == 2 else 30.0, lod)
 	var on := GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	var off := GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var sh_end: float = [0.0, 55.0, 95.0, 160.0][sh] + 55.0
 	for m in _far:
 		m.cast_shadow = on if (shadows and sh >= 2 and not m.has_meta("stand_in")) else off
 	for m in _near:
 		m.cast_shadow = on if (shadows and not m.has_meta("stand_in")) else off
+	for e in _single:
+		(e[0] as MultiMeshInstance3D).cast_shadow = off
+	for m in _shadow_near:
+		m.visible = real_near
+		m.visibility_range_end = (near_sh_dist + 4.0) if m.has_meta("single_shadow") else near_sh_dist
+		m.visibility_range_end_margin = 0.0
 	for m in _shadow:
 		m.visible = shadows
-		m.visibility_range_end = [0.0, 55.0, 95.0, 160.0][sh] + 55.0
+		m.visibility_range_begin = near_sh_dist if real_near else 0.0
+		m.visibility_range_begin_margin = 0.0
+		m.visibility_range_end = sh_end
 	var changed := not is_equal_approx(_cover_radius, Settings.grass_radius()) or not is_equal_approx(_cover_density, Settings.grass_density())
 	_cover_radius = Settings.grass_radius()
 	_cover_density = Settings.grass_density()
@@ -481,6 +504,81 @@ func _spawn_multimesh(kind: String, items: Array, center: Vector3, spawn_far := 
 				mmi.set_meta("range", info[2])     # boulders fade out sooner than trees
 	if spawn_shadow and _shadow_meshes.has(kind):
 		_spawn_shadow_batch(_shadow_meshes[kind], [[items, 1.0]], center)
+	if _shadow_near_meshes.has(kind):
+		_spawn_shadow_near(kind, items, center, span)
+
+func _make_shadow_near_mesh(src: ArrayMesh) -> ArrayMesh:
+	var dup: ArrayMesh = src.duplicate()
+	if dup.get_surface_count() > 0:
+		dup.surface_set_material(0, _shadow_mat)
+	if dup.get_surface_count() > 1:
+		dup.surface_set_material(1, _shadow_card_mat)
+	return dup
+
+func _spawn_shadow_near(kind: String, items: Array, center: Vector3, span: float) -> void:
+	# BIG trees stay on the exact 64 m chunk grid to match `_shadow` AABBs (zero gap/overlap
+	# at the handoff distance). `_single` (128 m super-chunks, no stand-in) splits into 32 m
+	# sub-chunks so undergrowth shadows cull tightly around the camera.
+	var is_single := span > CHUNK * 1.5
+	var sub_n := 4 if is_single else 1
+	var sub_span := span / float(sub_n)
+	var half := span * 0.5
+	var buckets := {}
+	for item in items:
+		var t: Transform3D = item[0]
+		var bx := clampi(int((t.origin.x + half) / sub_span), 0, sub_n - 1) if is_single else 0
+		var bz := clampi(int((t.origin.z + half) / sub_span), 0, sub_n - 1) if is_single else 0
+		var bkey := bz * sub_n + bx
+		if not buckets.has(bkey):
+			buckets[bkey] = []
+		buckets[bkey].append(t)
+	var mesh: ArrayMesh = _shadow_near_meshes[kind]
+	var pad := 3.0 if is_single else 4.0
+	for bkey in buckets:
+		var list: Array = buckets[bkey]
+		var bx: int = bkey % sub_n
+		var bz: int = bkey / sub_n
+		var offset := Vector3(-half + (bx + 0.5) * sub_span, 0.0, -half + (bz + 0.5) * sub_span) if is_single else Vector3.ZERO
+		var total := list.size()
+		var buf := PackedFloat32Array()
+		buf.resize(total * 12)
+		var y_min := INF
+		var y_max := -INF
+		for i in total:
+			var t: Transform3D = list[i]
+			var o := i * 12
+			var ox := t.origin.x - offset.x
+			var oy := t.origin.y
+			var oz := t.origin.z - offset.z
+			buf[o] = t.basis.x.x
+			buf[o + 1] = t.basis.y.x
+			buf[o + 2] = t.basis.z.x
+			buf[o + 3] = ox
+			buf[o + 4] = t.basis.x.y
+			buf[o + 5] = t.basis.y.y
+			buf[o + 6] = t.basis.z.y
+			buf[o + 7] = oy
+			buf[o + 8] = t.basis.x.z
+			buf[o + 9] = t.basis.y.z
+			buf[o + 10] = t.basis.z.z
+			buf[o + 11] = oz
+			y_min = minf(y_min, oy)
+			y_max = maxf(y_max, oy)
+		var smm := MultiMesh.new()
+		smm.transform_format = MultiMesh.TRANSFORM_3D
+		smm.mesh = mesh
+		smm.instance_count = total
+		smm.buffer = buf
+		var caster := MultiMeshInstance3D.new()
+		caster.multimesh = smm
+		caster.position = center + offset
+		caster.custom_aabb = AABB(Vector3(-sub_span * 0.5 - pad, y_min - 2.0, -sub_span * 0.5 - pad), Vector3(sub_span + pad * 2.0, y_max - y_min + 22.0, sub_span + pad * 2.0))
+		caster.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+		caster.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+		if is_single:
+			caster.set_meta("single_shadow", true)
+		add_child(caster)
+		_shadow_near.append(caster)
 
 func _spawn_far_impostors(group_idx: int, batches: Array, center: Vector3) -> void:
 	var total := 0

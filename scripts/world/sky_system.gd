@@ -83,11 +83,12 @@ func _ready() -> void:
 	sun = DirectionalLight3D.new()
 	sun.light_angular_distance = 0.6
 	sun.shadow_enabled = true
-	sun.shadow_bias = 0.06
-	sun.shadow_normal_bias = 1.6
+	sun.shadow_bias = 0.025
+	sun.shadow_normal_bias = 0.75
 	sun.shadow_opacity = 0.86
-	sun.directional_shadow_blend_splits = false
+	sun.directional_shadow_blend_splits = true
 	sun.directional_shadow_fade_start = 0.82
+	sun.directional_shadow_pancake_size = 32.0
 	add_child(sun)
 	Settings.changed.connect(_apply_settings)
 	_apply_settings()
@@ -96,9 +97,21 @@ func _ready() -> void:
 func _apply_settings() -> void:
 	var sh: int = int(Settings.get_v("shadows"))
 	sun.shadow_enabled = sh > 0
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if sh >= 3 else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if sh >= 2 else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	sun.directional_shadow_max_distance = [50.0, 55.0, 95.0, 160.0][clampi(sh, 0, 3)]
-	sun.directional_shadow_split_1 = 0.28 if sh < 3 else 0.1
+	if sh >= 3:
+		sun.directional_shadow_split_1 = 0.08
+		sun.directional_shadow_split_2 = 0.22
+		sun.directional_shadow_split_3 = 0.48
+		sun.shadow_normal_bias = 0.65
+	elif sh == 2:
+		sun.directional_shadow_split_1 = 0.10
+		sun.directional_shadow_split_2 = 0.25
+		sun.directional_shadow_split_3 = 0.52
+		sun.shadow_normal_bias = 0.80
+	else:
+		sun.directional_shadow_split_1 = 0.26
+		sun.shadow_normal_bias = 1.10
 	env.glow_enabled = int(Settings.get_v("preset")) != 0
 	_applied_time = -1.0
 

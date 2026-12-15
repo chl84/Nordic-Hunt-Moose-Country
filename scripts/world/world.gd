@@ -143,12 +143,25 @@ func _chunk_mesh(cx: int, cz: int, step: int) -> ArrayMesh:
 	var n := TerrainData.N
 	var hts := data.heights
 	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
 	verts.resize(vn * vn)
+	norms.resize(vn * vn)
+	var span_2 := 2.0 * cell
 	for j in vn:
-		var row := (gz0 + j * step) * n + gx0
+		var gz := gz0 + j * step
+		var row := gz * n + gx0
+		var row_u := maxi(gz - 1, 0) * n + gx0
+		var row_d := mini(gz + 1, n - 1) * n + gx0
 		var lz := j * step * cell - half
 		for i in vn:
-			verts[j * vn + i] = Vector3(i * step * cell - half, hts[row + i * step], lz)
+			var gx := gx0 + i * step
+			var idx := j * vn + i
+			verts[idx] = Vector3(i * step * cell - half, hts[row + i * step], lz)
+			var hl := hts[gz * n + maxi(gx - 1, 0)]
+			var hr := hts[gz * n + mini(gx + 1, n - 1)]
+			var hu := hts[row_u + i * step]
+			var hd := hts[row_d + i * step]
+			norms[idx] = Vector3(hl - hr, span_2, hu - hd).normalized()
 	var indices := PackedInt32Array()
 	indices.resize(q * q * 6)
 	var k := 0
@@ -176,6 +189,7 @@ func _chunk_mesh(cx: int, cz: int, step: int) -> ArrayMesh:
 		var base := verts.size()
 		for b in border:
 			verts.append(verts[b] - Vector3(0, drop, 0))
+			norms.append(norms[b])
 		for i in q:
 			var b0 := border[i]
 			var b1 := border[i + 1]
@@ -185,67 +199,141 @@ func _chunk_mesh(cx: int, cz: int, step: int) -> ArrayMesh:
 	var arr := []
 	arr.resize(Mesh.ARRAY_MAX)
 	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_NORMAL] = norms
 	arr[Mesh.ARRAY_INDEX] = indices
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	return mesh
 
 func _build_far_ring() -> void:
-	var step := 40.0
-	var half_n := 52
-	var vn := half_n * 2 + 1
-	var inner := 480.0
+	# Non-uniform radially graded grid: ~16-20 m spacing near the valley & inner foothills,
+	# smoothly stretching to ~39 m at +-2450 m for crisp, natural peak silhouettes without facets.
+	# Split into 8 perimeter sectors under Node3D("FarMountains") so off-screen ranges frustum-cull.
+	const INNER_STEPS := 24     # 24 * 20 m = 480 m
+	const OUTER_STEPS := 76     # 512 m .. 2450 m
+	const HALF_N := INNER_STEPS + 2 + OUTER_STEPS   # 102
+	const VN := HALF_N * 2 + 1                      # 205
+	const INNER_I0 := HALF_N - INNER_STEPS          # 78 (-480 m)
+	const INNER_I1 := HALF_N + INNER_STEPS          # 126 (+480 m)
+	var coords := PackedFloat32Array()
+	coords.resize(VN)
+	coords[HALF_N] = 0.0
+	for k in range(1, INNER_STEPS + 1):
+		var d := float(k) * 20.0
+		coords[HALF_N + k] = d
+		coords[HALF_N - k] = -d
+	coords[HALF_N + INNER_STEPS + 1] = 496.0
+	coords[HALF_N - INNER_STEPS - 1] = -496.0
+	coords[HALF_N + INNER_STEPS + 2] = 512.0
+	coords[HALF_N - INNER_STEPS - 2] = -512.0
+	for k in range(1, OUTER_STEPS + 1):
+		var t := float(k) / float(OUTER_STEPS)
+		var d := 512.0 + 960.0 * t + 978.0 * t * t
+		coords[HALF_N + INNER_STEPS + 2 + k] = d
+		coords[HALF_N - INNER_STEPS - 2 - k] = -d
+
+	var hs := PackedFloat32Array()
+	hs.resize(VN * VN)
 	var verts := PackedVector3Array()
 	var norms := PackedVector3Array()
 	var cols := PackedColorArray()
-	var hs := PackedFloat32Array()
-	verts.resize(vn * vn)
-	norms.resize(vn * vn)
-	cols.resize(vn * vn)
-	hs.resize(vn * vn)
-	for j in vn:
-		for i in vn:
-			hs[j * vn + i] = data.height_fn((i - half_n) * step, (j - half_n) * step)
-	for j in vn:
-		for i in vn:
-			var x := (i - half_n) * step
-			var z := (j - half_n) * step
-			var h := hs[j * vn + i]
-			var hl := hs[j * vn + maxi(i - 1, 0)]
-			var hr := hs[j * vn + mini(i + 1, vn - 1)]
-			var hu := hs[maxi(j - 1, 0) * vn + i]
-			var hd := hs[mini(j + 1, vn - 1) * vn + i]
-			var nrm := Vector3(hl - hr, 2.0 * step, hu - hd).normalized()
+	verts.resize(VN * VN)
+	norms.resize(VN * VN)
+	cols.resize(VN * VN)
+
+	# Only evaluate heights outside the hidden inner valley (keep a 1-ring halo for exact normals)
+	for j in VN:
+		var z := coords[j]
+		var z_in := j > INNER_I0 + 1 and j < INNER_I1 - 1
+		var row := j * VN
+		for i in VN:
+			if z_in and i > INNER_I0 + 1 and i < INNER_I1 - 1:
+				continue
+			hs[row + i] = data.height_fn(coords[i], z)
+
+	for j in VN:
+		var z := coords[j]
+		var z_in := j > INNER_I0 and j < INNER_I1
+		var row := j * VN
+		var ju := maxi(j - 1, 0)
+		var jd := mini(j + 1, VN - 1)
+		var dz := coords[jd] - coords[ju]
+		for i in VN:
+			if z_in and i > INNER_I0 and i < INNER_I1:
+				continue
+			var x := coords[i]
+			var il := maxi(i - 1, 0)
+			var ir := mini(i + 1, VN - 1)
+			var dx := coords[ir] - coords[il]
+			var h := hs[row + i]
+			var nrm := Vector3((hs[row + il] - hs[row + ir]) / dx, 1.0, (hs[ju * VN + i] - hs[jd * VN + i]) / dz).normalized()
 			var f := (1.0 - smoothstep(100.0, 175.0, h)) * (1.0 - smoothstep(0.22, 0.42, 1.0 - nrm.y))
 			f *= smoothstep(0.3, 0.55, data.n_forest.get_noise_2d(x, z) * 0.5 + 0.62)
-			var sink := 9.0 if (absf(x) <= inner and absf(z) <= inner) else 0.0
-			verts[j * vn + i] = Vector3(x, h - sink, z)
-			norms[j * vn + i] = nrm
-			cols[j * vn + i] = Color(0, 0, f, 0)
-	var indices := PackedInt32Array()
-	for j in vn - 1:
-		for i in vn - 1:
-			var x0 := (i - half_n) * step
-			var z0 := (j - half_n) * step
-			if maxf(absf(x0), absf(x0 + step)) <= inner and maxf(absf(z0), absf(z0 + step)) <= inner:
-				continue   # hidden under the detailed terrain
-			var a := j * vn + i
-			indices.append_array(PackedInt32Array([a, a + 1, a + vn + 1, a, a + vn + 1, a + vn]))
-	var arr := []
-	arr.resize(Mesh.ARRAY_MAX)
-	arr[Mesh.ARRAY_VERTEX] = verts
-	arr[Mesh.ARRAY_NORMAL] = norms
-	arr[Mesh.ARRAY_COLOR] = cols
-	arr[Mesh.ARRAY_INDEX] = indices
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-	var mi := MeshInstance3D.new()
-	mi.name = "FarMountains"
-	mi.mesh = mesh
-	mi.material_override = far_mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
-	add_child(mi)
+			var edge := maxf(absf(x), absf(z))
+			var sink := 0.0
+			if edge <= 480.0:
+				sink = 6.0
+			elif edge < 512.0:
+				sink = 6.0 * (512.0 - edge) / 32.0
+			verts[row + i] = Vector3(x, h - sink, z)
+			norms[row + i] = nrm
+			cols[row + i] = Color(0, 0, f, 0)
+
+	var root := Node3D.new()
+	root.name = "FarMountains"
+	add_child(root)
+	var bands := [[0, INNER_I0], [INNER_I0, INNER_I1], [INNER_I1, VN - 1]]
+	for bz in 3:
+		var j0: int = bands[bz][0]
+		var j1: int = bands[bz][1]
+		var gh := j1 - j0 + 1
+		for bx in 3:
+			if bx == 1 and bz == 1:
+				continue   # hidden under the detailed valley terrain
+			var i0: int = bands[bx][0]
+			var i1: int = bands[bx][1]
+			var gw := i1 - i0 + 1
+			var sv := PackedVector3Array()
+			var sn := PackedVector3Array()
+			var sc := PackedColorArray()
+			sv.resize(gw * gh)
+			sn.resize(gw * gh)
+			sc.resize(gw * gh)
+			for lj in gh:
+				var src_row := (j0 + lj) * VN + i0
+				var dst_row := lj * gw
+				for li in gw:
+					sv[dst_row + li] = verts[src_row + li]
+					sn[dst_row + li] = norms[src_row + li]
+					sc[dst_row + li] = cols[src_row + li]
+			var idx := PackedInt32Array()
+			idx.resize((gw - 1) * (gh - 1) * 6)
+			var k := 0
+			for lj in gh - 1:
+				var r0 := lj * gw
+				for li in gw - 1:
+					var a := r0 + li
+					idx[k] = a
+					idx[k + 1] = a + 1
+					idx[k + 2] = a + gw + 1
+					idx[k + 3] = a
+					idx[k + 4] = a + gw + 1
+					idx[k + 5] = a + gw
+					k += 6
+			var arr := []
+			arr.resize(Mesh.ARRAY_MAX)
+			arr[Mesh.ARRAY_VERTEX] = sv
+			arr[Mesh.ARRAY_NORMAL] = sn
+			arr[Mesh.ARRAY_COLOR] = sc
+			arr[Mesh.ARRAY_INDEX] = idx
+			var mesh := ArrayMesh.new()
+			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+			var mi := MeshInstance3D.new()
+			mi.mesh = mesh
+			mi.material_override = far_mat
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mi.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+			root.add_child(mi)
 
 func _build_water() -> void:
 	water_mat = ShaderMaterial.new()
@@ -366,11 +454,11 @@ func _skyline_texture() -> ImageTexture:
 		var dirv := Vector2(sin(az), cos(az))
 		var best := 0.0
 		var d := 150.0
-		while d < 2100.0:
+		while d < 2500.0:
 			var h: float = data.height_fn(c.x + dirv.x * d, c.y + dirv.y * d)
 			if h > 0.0:
 				best = maxf(best, h / sqrt(d * d + h * h))
-			d *= 1.1
+			d *= 1.07
 		bytes[i] = int(clampf(best / 0.6, 0.0, 1.0) * 255.0)
 	return ImageTexture.create_from_image(Image.create_from_data(n, 1, false, Image.FORMAT_L8, bytes))
 
