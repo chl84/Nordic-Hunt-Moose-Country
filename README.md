@@ -164,7 +164,8 @@ Everything is generated - there are no imported models, textures or samples.
   drawn with, the landscape fades into and the lakes mirror.
 - `tools/gen_audio.py` - synthesises every sound (rifles, mechanics, footsteps,
   birds, moose, wind, water) into `audio/`. Re-run it with `python3
-  tools/gen_audio.py` (needs numpy).
+  tools/gen_audio.py` (needs numpy); `play.sh` has Godot import the new files at the
+  next start.
 
 ### Developer switches
 

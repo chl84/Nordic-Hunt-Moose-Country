@@ -18,10 +18,11 @@ if [ -z "$GODOT" ]; then
 	exit 1
 fi
 
-# First launch, or scripts changed since Godot last indexed the project (a new
-# class_name is only known after a rescan): let Godot index it.
+# First launch, or scripts or sounds changed since Godot last indexed the project (a
+# new class_name is only known, and a new sound only heard, after a rescan): let Godot
+# index it.
 CACHE=.godot/global_script_class_cache.cfg
-if [ ! -f "$CACHE" ] || [ -n "$(find scripts -name '*.gd' -newer "$CACHE" -print -quit)" ]; then
+if [ ! -f "$CACHE" ] || [ -n "$(find scripts audio \( -name '*.gd' -o -name '*.wav' \) -newer "$CACHE" -print -quit)" ]; then
 	echo "Preparing the project..."
 	"$GODOT" --headless --path . --import >/dev/null 2>&1 || true
 	touch "$CACHE"

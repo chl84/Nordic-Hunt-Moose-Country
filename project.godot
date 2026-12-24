@@ -30,6 +30,12 @@ window/stretch/aspect="expand"
 window/vsync/vsync_mode=1
 display_server/driver.linuxbsd="wayland"
 
+[importer_defaults]
+
+wav={
+"compress/mode": 0
+}
+
 [input_devices]
 
 pointing/emulate_touch_from_mouse=false

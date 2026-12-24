@@ -46,15 +46,14 @@ func _exit_tree() -> void:
 	_loops.clear()
 	bank.clear()
 
+## The sounds are imported by Godot like any other resource, so that an exported game has
+## them too (as plain PCM: see importer_defaults in project.godot).
 func _load_bank() -> void:
-	var d := DirAccess.open(DIR)
-	if d == null:
-		push_warning("Audio folder missing - run tools/gen_audio.py")
-		return
-	for f in d.get_files():
+	for f in ResourceLoader.list_directory(DIR):
 		if not f.ends_with(".wav"):
 			continue
-		var s := AudioStreamWAV.load_from_file(DIR + f)
+		# (past the resource cache: the bank is the only owner, and sets the loops on them)
+		var s := ResourceLoader.load(DIR + f, "", ResourceLoader.CACHE_MODE_IGNORE) as AudioStreamWAV
 		if s == null:
 			continue
 		var key := f.get_basename()
@@ -63,6 +62,8 @@ func _load_bank() -> void:
 			s.loop_begin = 0
 			s.loop_end = int(s.get_length() * s.mix_rate)
 		bank[key] = s
+	if bank.is_empty():
+		push_warning("No sounds found - run tools/gen_audio.py, then let Godot import them (play.sh does)")
 
 func has(sound: String) -> bool:
 	return bank.has(sound)
