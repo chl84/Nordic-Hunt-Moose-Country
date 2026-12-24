@@ -201,12 +201,16 @@ func end_hunt(early := false) -> void:
 	hud.visible = false
 	ambience.music_on = true
 	ambience.in_hunt = false
-	var kills: Array = hunt["kills"]
-	var rank := SaveGame.submit_hunt(int(hunt["score"]), kills.size(), float(hunt["longest"]), int(hunt["best"]), int(hunt["shots"]), int(hunt["hits"]), valley_name())
+	var rank := _log_hunt()
 	menu_cam.make_current()
 	_place_menu_cam(0.0)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	menus.show_summary(hunt, rank, early)
+
+## Pay out the hunt and enter it in the records. Returns its rank there (0 = not on the board).
+func _log_hunt() -> int:
+	var kills: Array = hunt["kills"]
+	return SaveGame.submit_hunt(int(hunt["score"]), kills.size(), float(hunt["longest"]), int(hunt["best"]), int(hunt["shots"]), int(hunt["hits"]), valley_name())
 
 ## The name of the valley being hunted.
 func valley_name() -> String:
@@ -222,7 +226,11 @@ func travel(seed: int) -> void:
 	Sfx.clear_pending()
 	get_tree().reload_current_scene.call_deferred()
 
+## Quitting in the middle of a hunt still pays out what it has earned, like ending it.
 func quit_game() -> void:
+	if mode == Mode.HUNT:
+		mode = Mode.SUMMARY
+		_log_hunt()
 	get_tree().quit()
 
 ## How dark it is at time of day `k` (0 dawn .. 1 dusk): 1 in deep twilight, 0 by day.
@@ -296,7 +304,9 @@ func _notification(what: int) -> void:
 		if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_APPLICATION_FOCUS_IN:
 			print("[focus] ", "in" if what == NOTIFICATION_APPLICATION_FOCUS_IN else "out")
 		return
-	if what == NOTIFICATION_APPLICATION_FOCUS_OUT and mode == Mode.HUNT and G.test_mode == "":
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:     # closing the window is quitting too
+		quit_game()
+	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT and mode == Mode.HUNT and G.test_mode == "":
 		pause()
 
 ## Dev aid (`-- --inputlog`): print every key event, the actions it maps to and
