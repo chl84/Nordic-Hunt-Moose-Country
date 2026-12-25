@@ -9,7 +9,8 @@ var _next := {}
 var _mat: StandardMaterial3D
 var _quad: QuadMesh
 var _casings: Array = []      ## [{node, vel, spin, life, bounced}]
-var _casing_mesh: ArrayMesh
+var _casing_meshes := {}      ## calibre -> its empty case
+var _casing_mat: StandardMaterial3D
 var _ripples: Array = []
 var _ripple_mat: StandardMaterial3D
 
@@ -33,14 +34,10 @@ func _ready() -> void:
 			add_child(p)
 			_pools[kind].append(p)
 	# brass
-	var k := MeshKit.new()
-	var brass := Color(0.83, 0.62, 0.26)
-	k.cyl(Vector3(0, 0, 0.028), Vector3(0, 0, -0.028), 0.0062, 0.0058, 7, brass, brass, true, true)
-	var cm := StandardMaterial3D.new()
-	cm.vertex_color_use_as_albedo = true
-	cm.metallic = 0.9
-	cm.roughness = 0.28
-	_casing_mesh = k.commit(cm, null, true)
+	_casing_mat = StandardMaterial3D.new()
+	_casing_mat.albedo_color = Color(0.83, 0.62, 0.26)
+	_casing_mat.metallic = 0.9
+	_casing_mat.roughness = 0.28
 	_ripple_mat = StandardMaterial3D.new()
 	_ripple_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_ripple_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -189,7 +186,7 @@ func _burst(kind: String, pos: Vector3, dir: Vector3, color := Color.WHITE, scal
 func prewarm(at: Vector3) -> void:
 	for kind in _pools:
 		_burst(kind, at, Vector3.UP)
-	eject_casing(at, Vector3.ZERO)
+	eject_casing(at, Vector3.ZERO, "308", Basis.IDENTITY)
 
 # ---------------------------------------------------------------- impacts
 func blood_hit(pos: Vector3, bullet_dir: Vector3, heavy: bool) -> void:
@@ -243,11 +240,19 @@ func ripple(pos: Vector3, size: float) -> void:
 	tw.chain().tween_callback(mi.queue_free)
 
 # ------------------------------------------------------------------ brass
-func eject_casing(pos: Vector3, velocity: Vector3) -> void:
+func _casing_mesh(cal: String) -> ArrayMesh:
+	if not _casing_meshes.has(cal):
+		var c: Dictionary = WeaponDB.CALIBRES[cal]
+		var k := GunKit.new()
+		WeaponModels.cartridge(k, Vector3(0, 0, float(c["case"]) * 0.0005), c, false)
+		_casing_meshes[cal] = k.commit(_casing_mat)
+	return _casing_meshes[cal]
+
+## An empty case thrown clear of the rifle; `facing` is how the rifle pointed.
+func eject_casing(pos: Vector3, velocity: Vector3, cal: String, facing: Basis) -> void:
 	var entry: Dictionary
 	if _casings.size() < 10:
 		var mi := MeshInstance3D.new()
-		mi.mesh = _casing_mesh
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(mi)
 		entry = {"node": mi}
@@ -262,7 +267,8 @@ func eject_casing(pos: Vector3, velocity: Vector3) -> void:
 	entry["life"] = 6.0
 	entry["bounced"] = 0
 	var node: MeshInstance3D = entry["node"]
-	node.global_position = pos
+	node.mesh = _casing_mesh(cal)
+	node.global_transform = Transform3D(facing, pos)
 	node.visible = true
 
 func _process(dt: float) -> void:

@@ -1110,6 +1110,208 @@ func _test_weapon() -> void:
 	await _secs(3.0)
 	print("[weapon] %s rounds=%d state=%s" % [id, pl.weapon.rounds(), pl.weapon.state])
 
+## Every rifle through its paces, photographed step by step with the rig's clock stopped
+## between pictures: carried, running, aimed, fired, worked, loaded part-full and from empty.
+## `--ids=varg308,...`, `--do=hip,run,aim,fire,part,empty` limit the set, `--step=0.2` sets
+## the seconds between pictures, `--rtime=0..1`, `--at=forest` and `--turn=` (degrees) the scene.
+func _test_rifles() -> void:
+	main.start_hunt()
+	var pl: Player = G.player
+	var w: WeaponRig = pl.weapon
+	main.hunt["time_left"] = main.hunt["duration"] * (1.0 - float(G.args.get("rtime", "0.3")))
+	await _wait(40)
+	var d: TerrainData = G.terrain
+	var fwd := Vector3(sin(d.cabin_yaw), 0, cos(d.cabin_yaw))
+	if G.args.get("at", "") == "forest":
+		pl.global_position = _open_spot(-90, -120, true) - Vector3(0, 1.7, 0)
+		await _wait(30)
+	_aim_player_at(pl.cam.global_position + (fwd + Vector3(0.45, -0.03, 0.2)).normalized() * 50.0)
+	pl.yaw += deg_to_rad(float(G.args.get("turn", "0")))
+	pl.pitch += deg_to_rad(float(G.args.get("pitch", "0")))
+	Settings.data["sway"] = false
+	main.hud._msg_t = 0.0
+	var ids: PackedStringArray = String(G.args.get("ids", ",".join(WeaponDB.ORDER))).split(",", false)
+	var what: PackedStringArray = String(G.args.get("do", "hip,run,aim,fire,part,empty")).split(",", false)
+	var step := float(G.args.get("step", "0.22"))
+	w.set_process(false)
+	var run := func(t: float) -> void:
+		for i in maxi(int(round(t * 60.0)), 1):
+			w._process(1.0 / 60.0)
+	for id in ids:
+		w.equip(id, true)
+		w.fill(id)
+		run.call(1.0)
+		var tag := "r_%s_" % id
+		if what.has("hip"):
+			await _wait(2)
+			await _shot(tag + "hip")
+		if what.has("run"):
+			pl.sprinting = true
+			pl.set_process(false)
+			run.call(0.5)
+			await _wait(1)
+			await _shot(tag + "run")
+			pl.set_process(true)
+			pl.sprinting = false
+			run.call(0.5)
+		if what.has("aim"):
+			Input.action_press("aim")
+			run.call(0.12)
+			await _wait(1)
+			await _shot(tag + "aim_mid")
+			run.call(0.6)
+			await _wait(30)
+			await _shot(tag + "aim")
+			Input.action_release("aim")
+			run.call(0.6)
+			await _wait(20)
+		for act in ["fire", "part", "empty"]:
+			if not what.has(act):
+				continue
+			if act == "fire":
+				w.fill(id)
+				await _wait(1)
+				Input.action_press("fire")
+				run.call(0.017)
+				await _shot(tag + "fire_00")
+				run.call(0.1)
+				Input.action_release("fire")
+				await _wait(1)
+			else:
+				var ch := 2 if w.stats["type"] == "double" else 1
+				w.fill(id, 1 if act == "part" else 0)
+				if act == "empty":
+					w.chambers[id] = [2, 2] if ch == 2 else [0]
+				w._show_cases()
+				w._start_reload()
+			var n := 0
+			while w.state != "idle" and n < 60:
+				n += 1
+				run.call(step)
+				await _shot("%s%s_%02d" % [tag, act, n])
+			print("[rifles] %s %s: %d pictures, rounds %d/%d chamber %s, %s" % [id, act, n, w.rounds(), w.mag_size(), w.chamber(), w.state])
+	w.set_process(true)
+
+## The working of the actions, checked round by round (no pictures: runs with --headless).
+## Prints a line for every rifle, and FAIL with what went wrong.
+func _test_handling() -> void:
+	main.start_hunt()
+	var pl: Player = G.player
+	var w: WeaponRig = pl.weapon
+	await _wait(5)
+	w.set_process(false)
+	var bad := [0]
+	var log := []
+	var check := func(id: String, what: String, ok: bool) -> void:
+		if not ok:
+			bad[0] += 1
+			print("[handling] FAIL %s: %s  (state %s, magazine %d, chamber %s, shots %d)" % [id, what, w.state, w.in_magazine(), w.chamber(), main.hunt["shots"]])
+	# (the rig's clock is turned by hand; the trigger is a real input action)
+	var run := func(t: float) -> void:
+		for i in maxi(int(round(t * 60.0)), 1):
+			w._process(1.0 / 60.0)
+	var settle := func() -> float:
+		var t := 0.0
+		while w.state != "idle" and t < 20.0:
+			w._process(1.0 / 60.0)
+			t += 1.0 / 60.0
+		return t
+	const LIVE := WeaponRig.R.LIVE
+	const FIRED := WeaponRig.R.FIRED
+	const EMPTY := WeaponRig.R.EMPTY
+	for id in WeaponDB.ORDER:
+		w.equip(id, true)
+		w.fill(id)
+		settle.call()
+		var cap := w.mag_size()
+		var type: String = w.stats["type"]
+		var barrels := 2 if type == "double" else 1
+		check.call(id, "full means one in the chamber and the rest below", w.rounds() == cap and w.in_magazine() == cap - barrels)
+		# a shot leaves the empty case in the gun until the action is worked
+		var shots0: int = main.hunt["shots"]
+		await _wait(1)
+		Input.action_press("fire")
+		run.call(0.017)
+		check.call(id, "it fires", int(main.hunt["shots"]) == shots0 + 1)
+		await _wait(1)
+		if type in ["bolt", "lever"]:
+			run.call(0.8)
+			check.call(id, "with the trigger held back the action waits", w.state == "fired" and w.chamber()[0] == FIRED and w.rounds() == cap - 1)
+		Input.action_release("fire")
+		await _wait(1)
+		var t: float = settle.call()
+		if type == "double":
+			check.call(id, "the right barrel fired first and keeps its case", w.chamber() == [FIRED, LIVE] and w.rounds() == 1)
+		else:
+			check.call(id, "worked: the next round is up", w.chamber()[0] == LIVE and w.in_magazine() == cap - 2)
+		# loading a rifle that still has one up
+		w._start_reload()
+		var t_part: float = settle.call()
+		check.call(id, "topped up to the full number", w.rounds() == cap and w.chamber()[0] == LIVE)
+		# fire it dry
+		var fired := 0
+		for i in cap + 2:
+			w._fire_cool = 0.0
+			await _wait(1)
+			Input.action_press("fire")
+			run.call(0.017)
+			Input.action_release("fire")
+			await _wait(1)
+			if w._queued_reload:
+				break
+			fired += 1
+			settle.call()
+		check.call(id, "%d shots, then a click" % cap, fired == cap and w.rounds() == 0)
+		if type == "semi":
+			check.call(id, "held open on the empty magazine", w._open)
+		if type == "double":
+			check.call(id, "two cases to throw out", w.chamber() == [FIRED, FIRED])
+		w._queued_reload = false
+		w._fire_cool = 0.0
+		w._start_reload()
+		var t_dry: float = settle.call()
+		var want := cap if type in ["double", "lever"] else cap - 1
+		check.call(id, "loaded from empty: %d, one of them up" % want, w.rounds() == want and w.chamber()[0] == LIVE and not w._open)
+		if type == "lever":
+			# breaking off the loading: what is in goes to use
+			w.fill(id, 1)
+			w._start_reload()
+			run.call(1.0)
+			await _wait(1)
+			Input.action_press("fire")
+			run.call(0.017)
+			Input.action_release("fire")
+			await _wait(1)
+			settle.call()
+			check.call(id, "loading broken off", w.rounds() >= 1 and w.rounds() < cap and w.chamber()[0] == LIVE)
+			check.call(id, "the hammer is cocked", w._cocked)
+		if type == "double":
+			w.fill(id)
+			w.chambers[id] = [FIRED, LIVE]
+			w._start_reload()
+			run.call(1.0)
+			check.call(id, "only the fired case is thrown out", w.chamber() == [EMPTY, LIVE])
+			settle.call()
+		w.fill(id)
+		for part_name in w.parts:
+			if part_name in WeaponRig.MOVING and part_name != "round":
+				run.call(0.05)
+				check.call(id, "%s back in its place" % part_name, (w.parts[part_name] as Node3D).transform.is_equal_approx(w.rest[part_name]))
+		log.append("%s: worked in %.2f s, topped up in %.1f s, loaded from empty in %.1f s" % [id, t, t_part, t_dry])
+	# changing rifles in the middle of things
+	w.equip("finnskog4570", true)
+	w.fill("finnskog4570", 2)
+	settle.call()
+	w._start_reload()
+	run.call(0.9)
+	check.call("finnskog4570", "can be put away while loading", w.equip("varg308"))
+	run.call(1.2)
+	check.call("varg308", "in hand and ready", w.id == "varg308" and w.state == "idle" and w.rounds() == w.mag_size())
+	w.set_process(true)
+	for l in log:
+		print("[handling] ", l)
+	print("[handling] %s" % ("all as it should be" if bad[0] == 0 else "%d FAILED" % bad[0]))
+
 # ------------------------------------------------------------------ moose
 ## Flattest open ground near (x, z).
 func _flat_spot(x: float, z: float) -> Vector3:

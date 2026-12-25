@@ -57,28 +57,28 @@ static func blob_texture(size := 64, power := 2.0) -> ImageTexture:
 	_cache[key] = tex
 	return tex
 
-## Star-burst texture for muzzle flashes.
-static func flash_texture(size := 128, spikes := 5, seed_v := 1) -> ImageTexture:
-	var key := "flash_%d_%d_%d" % [size, spikes, seed_v]
+## The flash at a rifle's muzzle: a ragged puff of burning gas with a few short tongues.
+static func muzzle_flash_texture(size := 128, seed_v := 1) -> ImageTexture:
+	var key := "muzzle_%d_%d" % [size, seed_v]
 	if _cache.has(key):
 		return _cache[key]
+	var nz := FastNoiseLite.new()
+	nz.seed = seed_v
+	nz.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	nz.frequency = 1.0
+	nz.fractal_octaves = 3
 	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
-	var c := Vector2(size, size) * 0.5
-	var rng := RandomNumberGenerator.new()
-	rng.seed = seed_v
-	var ph := rng.randf() * TAU
 	for y in size:
 		for x in size:
-			var p := (Vector2(x + 0.5, y + 0.5) - c) / (size * 0.5)
+			var p := (Vector2(x + 0.5, y + 0.5) / size - Vector2(0.5, 0.5)) * 2.0
 			var d := p.length()
-			var ang := atan2(p.y, p.x)
-			var ray := pow(absf(cos(ang * spikes * 0.5 + ph)), 6.0)
-			var ray2 := pow(absf(cos(ang * (spikes + 2) * 0.5 + ph * 2.3)), 10.0) * 0.6
-			var reach := 0.32 + 0.68 * maxf(ray, ray2)
-			var a := clampf(1.0 - d / reach, 0.0, 1.0)
-			a = pow(a, 1.4)
-			var core := clampf(1.0 - d / 0.3, 0.0, 1.0)
-			img.set_pixel(x, y, Color(1.0, 0.75 + 0.25 * core, 0.35 + 0.65 * core, a))
+			var a := p.angle()
+			# how far it reaches each way: noise round the circle, sharpened into tongues
+			var reach := 0.34 + 0.50 * pow(clampf(nz.get_noise_2d(cos(a) * 1.5 + 7.0, sin(a) * 1.5) * 0.9 + 0.5, 0.0, 1.0), 2.2)
+			var body := nz.get_noise_2d(p.x * 3.4 + 31.0, p.y * 3.4) * 0.35
+			var k := clampf(1.0 - d / (reach * (1.0 + body)), 0.0, 1.0)
+			var core := clampf(1.0 - d / 0.22, 0.0, 1.0)
+			img.set_pixel(x, y, Color(1.0, 0.62 + 0.38 * core, 0.26 + 0.74 * core, pow(k, 1.7)))
 	var tex := ImageTexture.create_from_image(img)
 	_cache[key] = tex
 	return tex

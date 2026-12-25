@@ -409,6 +409,20 @@ func toggle_map() -> void:
 func map_open() -> bool:
 	return _map.visible
 
+func _draw_round(cv: Control, at: Vector2, what: int, sh: Color) -> void:
+	var r := Rect2(at, Vector2(8, 26))
+	if what == WeaponRig.R.EMPTY:
+		cv.draw_rect(Rect2(r.position + Vector2(1, 1), r.size), sh)
+		cv.draw_rect(r, Color(1, 1, 1, 0.22), false, 1.5)
+		return
+	var brass := Rect2(at + Vector2(0, 7), Vector2(8, 19))
+	cv.draw_rect(Rect2(brass.position + Vector2(1, 1), brass.size), sh)
+	if what == WeaponRig.R.FIRED:
+		cv.draw_rect(brass, Color(UiKit.ACCENT, 0.4))
+		return
+	cv.draw_rect(brass, UiKit.ACCENT)
+	cv.draw_colored_polygon(PackedVector2Array([at + Vector2(1, 7), at + Vector2(2, 3), at + Vector2(4, 0), at + Vector2(6, 3), at + Vector2(7, 7)]), Color(0.75, 0.48, 0.3))
+
 func _draw_hud() -> void:
 	var cv := _canvas
 	var pl: Player = G.player
@@ -517,18 +531,20 @@ func _draw_hud() -> void:
 		cv.draw_string(f, Vector2(c.x - tw * 0.5, size.y - 66.0), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1, 1, 1, 0.45))
 	# ---- ammo pips
 	if w.root:
-		var n := w.mag_size()
 		var have := w.rounds()
 		var x0 := size.x - 42.0
 		var y0 := size.y - 76.0
-		for i in n:
-			var r := Rect2(x0 - (i + 1) * 13.0, y0 - 26.0, 8.0, 26.0)
-			cv.draw_rect(Rect2(r.position + Vector2(1, 1), r.size), sh)
-			if i < have:
-				cv.draw_rect(r, UiKit.ACCENT)
-				cv.draw_rect(Rect2(r.position, Vector2(8, 7)), Color(0.75, 0.48, 0.3))
-			else:
-				cv.draw_rect(r, Color(1, 1, 1, 0.22), false, 1.5)
+		# what is in the magazine, and set apart what is in the chamber (a case not yet
+		# worked out of it is shown without its bullet)
+		var x := x0
+		var ch := w.chamber()
+		for i in w.mag_size() - ch.size():
+			x -= 13.0
+			_draw_round(cv, Vector2(x, y0 - 26.0), WeaponRig.R.LIVE if i < w.in_magazine() else WeaponRig.R.EMPTY, sh)
+		x -= 7.0 if w.mag_size() > ch.size() else 0.0
+		for i in ch.size():
+			x -= 13.0
+			_draw_round(cv, Vector2(x, y0 - 26.0), ch[ch.size() - 1 - i], sh)
 		if have == 0 and not w.busy():
 			var hint := "R  reload"
 			var tw: float = _hint_w[hint]

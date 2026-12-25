@@ -74,7 +74,7 @@ func _ready() -> void:
 	menus.set_progress(0.99, "Sharpening the knife")
 	await get_tree().process_frame
 	hud.set_map_image(world.make_map_image())
-	player.weapon.preload_models(WeaponDB.ORDER)
+	player.weapon.preload_models(SaveGame.weapons)
 	player.weapon.equip(SaveGame.equipped, true)
 	fx.prewarm(world.data.cabin_pos + Vector3(0, -30, 0))
 	herd.populate()
@@ -86,7 +86,7 @@ func _ready() -> void:
 	elif G.args.has("hunt"):
 		start_hunt()
 		if G.args.has("rounds"):
-			player.weapon.loaded[player.weapon.id] = int(G.args["rounds"])
+			player.weapon.fill(player.weapon.id, int(G.args["rounds"]))
 	if G.args.has("quitafter"):
 		await get_tree().create_timer(float(G.args["quitafter"]), true, false, true).timeout
 		print("[run] fps=%d mode=%d display=%s scale=%.2f" % [Engine.get_frames_per_second(), mode, DisplayServer.get_name(), get_viewport().scaling_3d_scale])
@@ -148,7 +148,7 @@ func start_hunt() -> void:
 	else:
 		dog.end_hunt()
 	player.cam.make_current()
-	player.weapon.loaded.clear()
+	player.weapon.preload_models(SaveGame.weapons)     # (one may have been bought since)
 	if player.weapon.id != SaveGame.equipped:
 		player.weapon.equip(SaveGame.equipped, true)
 	player.weapon.reset_for_hunt()

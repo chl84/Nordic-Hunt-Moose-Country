@@ -41,6 +41,7 @@ func _exit_tree() -> void:
 	FloraTextures.clear_cache()
 	Impostors.clear_cache()
 	WeaponModels.clear_cache()
+	HandModel.clear_cache()
 	MooseModel.clear_cache()
 	DogModel.clear_cache()
 	UiKit.clear_cache()

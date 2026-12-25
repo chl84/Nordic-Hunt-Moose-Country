@@ -6,6 +6,8 @@ const TIPS := [
 	"Crouch (Ctrl) to move quietly. A walking hunter is heard from 30 metres, a sprinting one from 60.",
 	"Aim just behind the shoulder, a third of the way up the chest. Heart and lungs sit there.",
 	"Hold Shift while aiming to steady your breath - for a few seconds.",
+	"Keep the trigger pressed after a shot to stay on the animal. The bolt is worked when you let go.",
+	"Reload before the rifle is empty: with a round still in the chamber there is no need to work the action.",
 	"Scroll the mouse wheel in the scope to change magnification.",
 	"The marks under the crosshair are hold-overs: each is labelled with its distance in metres.",
 	"Moose drink and graze on the bogs around the lakes at dawn and dusk.",
@@ -372,7 +374,8 @@ func _refresh_gear_detail() -> void:
 			sight = "%s-%sx scope" % [str(zs[0]).trim_suffix(".0"), str(zs[-1]).trim_suffix(".0")]
 		elif w["sight"] == "reddot":
 			sight = "Red dot sight"
-		var facts := "%d rounds   ·   %d m/s   ·   zeroed at %d m   ·   %s" % [int(w["mag"]), int(w["velocity"]), int(w["zero"]), sight]
+		var holds := "2 barrels" if w["type"] == "double" else "%d + 1 rounds" % (int(w["mag"]) - 1)
+		var facts := "%s   ·   %d m/s   ·   zeroed at %d m   ·   %s" % [holds, int(w["velocity"]), int(w["zero"]), sight]
 		_gear_detail.add_child(UiKit.label(facts, 16, UiKit.DIM))
 		_gear_detail.add_child(UiKit.expander())
 		var row2 := UiKit.hbox(14)

@@ -66,6 +66,14 @@ buy rifles and equipment in **Gear**.
 | Tordenskjold .470 | double rifle | express sights | 9 500 |
 | Nordlys .300 Magnum | bolt | 4-16x scope | 14 000 |
 
+Each is worked the way the real one is. A round has to be in the chamber: the counter
+shows it apart from the magazine, and a rifle run dry needs the bolt or the lever once
+more after loading. The empty case stays in the gun until the action is worked, and the
+action waits for as long as the trigger is held, so you can watch the animal through the
+scope after the shot. The Finnskog is loaded one cartridge at a time through its gate
+(fire to break off), the Storm stays open on an empty magazine, and the Tordenskjold
+fires its right barrel first and throws out only the cases that have been fired.
+
 Equipment: binoculars, laser rangefinder, birch-bark moose call, felt-sole boots,
 and a grey elkhound (7 500).
 
@@ -75,12 +83,12 @@ and a grey elkhound (7 500).
 |---|---|
 | WASD | move |
 | Mouse | look |
-| Left / right mouse | fire / aim |
+| Left / right mouse | fire / aim (keep the trigger pressed after a shot to stay on the animal: the bolt or lever is worked when you let go) |
 | Mouse wheel | scope zoom (aiming) or next rifle (once you own two) |
 | Shift | sprint - or hold your breath while aiming |
 | Ctrl | crouch (quiet) |
 | Space | jump |
-| R | reload |
+| R | reload (before it is empty: with a round still in the chamber the action need not be worked) |
 | 1-5 | the rifles you own - you start with one, the rest are bought in **Gear** |
 | E | interact: tag, examine tracks, climb tower |
 | Q | reveal tracks nearby |
@@ -134,11 +142,19 @@ Everything is generated - there are no imported models, textures or samples.
   muzzle, the bell, cupped antler palms edged with tines. `moose.gdshader` draws
   the coat (hair and tufts from the rest-pose position, a soft sheen, fur glowing
   at the outline against the light) and the antlers, hooves, eyes and nose.
-- `scripts/player/` - kinematic first-person controller, rifle models and
-  animation, recoil, sway, and simulated bullets (drag, drop, travel time).
+- `scripts/player/` - kinematic first-person controller, recoil, sway, and simulated
+  bullets (drag, drop, travel time). `weapon_models.gd` builds the rifles to the measure
+  of real ones - turned barrels and scopes, a port cut through to the bolt, stocks lofted
+  from cross-sections - with `scripts/util/gun_kit.gd`, which puts a bevel on every edge.
+  `hand_model.gd` grows a gloved hand from a distance field and skins it over 16 bones, so
+  the fingers close round grips, knobs and cartridges; `weapon.gd` works the actions along
+  timelines in seconds, the hands travelling from one hold to the next.
 - `scripts/ui/`, `scripts/fx/`, `scripts/core/` - HUD, menus, particles,
   settings, save game and the sound bank.
 - `shaders/` - terrain, water, sky, foliage, grass, tracks and the scope mask;
+  `weapon` draws walnut, laminate, blued, case-hardened and engraved steel, gloves and
+  cloth, reflecting the day's own sky and the forest round the horizon, with the scope and
+  the hands casting their shade on the rifle; `red_dot` is a sight focused at infinity;
   `structure` draws the buildings (the vertex alpha picks paint, weathered wood,
   stone, turf, bark...) and `window_glass` paints reflections, curtains and
   lamplight into the windows.
@@ -183,6 +199,8 @@ Arguments after `--` are read by the game:
 ./play.sh -- --test=props --out=/tmp/x # juniper and dwarf birch (--kinds=...) up close and from 12 m
 ./play.sh -- --test=nature --out=/tmp/x # dawn mist, breath, falling leaves (--views=mist,breath,leaves)
 ./play.sh -- --test=mooseshow --out=/tmp/x # moose portraits: group, profiles, head (3/4 and side), backlit, 68 m (no HUD)
+./play.sh -- --test=rifles --allgear --out=/tmp/x  # every rifle carried, run with, aimed, fired and loaded, step by step (--ids=, --do=hip,run,aim,fire,part,empty, --step=, --rtime=0..1, --at=forest, --turn=)
+./play.sh -- --test=handling --allgear # are the actions worked right, round by round? (no pictures: works with --headless)
 ./play.sh -- --test=dogshow --allgear --out=/tmp/x  # the elkhound posed: standing, sitting, barking, trotting, galloping
 ./play.sh -- --test=dog --allgear --wind=250,4 --out=/tmp/x  # let the dog loose: find, bay, the kill, whistle in, a shot past it
 ./play.sh -- --test=scent --wind=250,4 --out=/tmp/x  # a moose smells a hidden hunter upwind, not downwind or across
@@ -192,7 +210,7 @@ Arguments after `--` are read by the game:
 ./play.sh -- --inputlog                # print every key press and what the game did with it (never saves)
 ```
 
-Tests: `world`, `gfx`, `trees`, `far`, `cabin`, `cabinwalk`, `menu`, `weapon`, `gear`, `moose`, `play`, `perf`,
+Tests: `world`, `gfx`, `trees`, `far`, `cabin`, `cabinwalk`, `menu`, `weapon`, `gear`, `rifles`, `handling`, `moose`, `play`, `perf`,
 `dog`, `dogshow`, `scent`, `weather`, `valley`. Useful extras: `--allgear`, `--rich`, `--seed=N`, `--minutes=N`, `--time=0..1`, `--nocache`,
 `--wind=<from bearing>,<m/s>` (a fixed wind; test runs otherwise keep the old steady breeze), `--windseed=N`,
 `--weather=clear|overcast|rain|fog|snow` (test runs are otherwise clear; with `--test=price`, part `precip` prices the rain or snow).
